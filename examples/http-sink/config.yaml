@@ -1,0 +1,38 @@
+# One log stream to three HTTP destinations and one metric stream to Prometheus remote write.
+# Replace the url, headers and index with your own; the body format is chosen by `format`.
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - id: logs
+    http: {listen: "127.0.0.1:8088"}
+  - id: metrics
+    statsd: {listen: "127.0.0.1:8125"}
+sinks:
+  - id: splunk
+    http:
+      url: http://127.0.0.1:9900/services/collector/event
+      format: FORMAT_SPLUNK_HEC
+      headers: {authorization: "Splunk 00000000-0000-0000-0000-000000000000"}
+  - id: elastic
+    http:
+      url: http://127.0.0.1:9900/_bulk
+      format: FORMAT_ELASTIC_BULK
+      index: app-logs
+  - id: loki
+    http:
+      url: http://127.0.0.1:9900/loki/api/v1/push
+      format: FORMAT_LOKI_PUSH
+      labels: {env: demo}
+      compression: COMPRESSION_GZIP
+  - id: prom
+    http:
+      url: http://127.0.0.1:9900/api/v1/write
+      format: FORMAT_PROMETHEUS_REMOTE_WRITE
+pipelines:
+  - id: to-logs
+    outputs: [{sink: splunk}, {sink: elastic}, {sink: loki}]
+  - id: to-metrics
+    outputs: [{sink: prom}]
+routes:
+  - {source: logs, pipeline: to-logs}
+  - {source: metrics, pipeline: to-metrics}

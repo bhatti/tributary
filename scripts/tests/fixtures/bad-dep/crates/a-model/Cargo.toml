@@ -1,0 +1,4 @@
+[package]
+name = "a-model"
+[dependencies]
+tonic = "0.14"

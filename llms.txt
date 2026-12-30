@@ -1,0 +1,30 @@
+# Tributary
+
+> Telemetry pipeline and fleet platform in one Rust binary: receives OTLP, transforms with VRL, delivers reliably (durable queues, retries, circuit breaker, dead letters), and manages a fleet from a control plane (config fragments, groups, rollouts, signed software updates, jobs, thin workers). Proto first, AGPL-3.0-or-later, built on PlexSpaces actors.
+
+## Start here
+- [README](README.md): what it is and a 60-second quick start
+- [Getting started](docs/getting-started.md): build, first pipeline, reload, drain
+- [Use cases](docs/use-cases.md): problem-driven guides, each with the example that proves it
+- [Examples](docs/examples.md): runnable end-to-end scenarios (`bash examples/<name>/test.sh`)
+
+## Reference
+- [Configuration](docs/configuration.md): node config schema in plain words
+- [Operations](docs/operations.md): behaviour, metrics, limits, tuning, Kubernetes
+- [Fleet](docs/fleet.md): enrollment, fragments, groups, releases, jobs, thin workers
+- [Admin API](docs/api.md): gRPC and REST routes, roles, long-running operations
+- [CLI](docs/cli.md): every subcommand
+- [Security](docs/security.md): trust model
+- [Architecture](docs/architecture.md): crates, actors, data path, control-plane store
+- [Actors](docs/actors.md): which components are PlexSpaces actors, the supervision tree, how to add one
+
+## For agents and contributors
+- [Agent guide](docs/agents/README.md): repo map, commands, rules
+- [Recipes](docs/agents/recipes.md): add a sink, source, transform, HTTP sink format, pull connector, RPC, job kind, example, metric
+- [CLAUDE.md](CLAUDE.md): the rules (proto first, test first, never run git, no sleeps in tests)
+- [Project context](PROJECT_CONTEXT.md): background and tenets
+- [Design rules](docs/design-rules.md), [Testing strategy](docs/testing.md), [Review guidelines](docs/REVIEW-GUIDELINES.md)
+
+## Contracts
+- Public protos: proto/tributary/v1 (config, event, fleet); internal: proto/tributary/prv
+- OpenAPI documents: docs/tributary (one per proto file)

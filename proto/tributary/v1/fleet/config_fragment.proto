@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.fleet.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "plexspaces/v1/security/access.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+import "tributary/v1/config/config.proto";
+import "tributary/v1/fleet/admin.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary ConfigFragment API"
+    version: "1.0"
+    description: "ConfigFragments are small, versioned, composable pieces of node configuration (sources, sinks, pipelines, routes). Groups apply config fragments to the nodes their selector matches. There is no inheritance: config fragments compose by union, and a clash of component ids is a validation error."
+  }
+  schemes: HTTPS
+  consumes: "application/json"
+  produces: "application/json"
+};
+
+// ConfigFragment is a named collection of immutable versions of a config fragment.
+// Resource name: tenants/{tenant}/configFragments/{config_fragment}.
+message ConfigFragment {
+  option (google.api.resource) = {
+    type: "tributary.dev/ConfigFragment"
+    pattern: "tenants/{tenant}/configFragments/{config_fragment}"
+  };
+  option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_schema) = {
+    json_schema: {
+      title: "ConfigFragment"
+      description: "A named, versioned, composable piece of node configuration."
+      required: ["name"]
+    }
+  };
+
+  // name is the resource name; empty in a create request.
+  string name = 1 [
+    (google.api.field_behavior) = IDENTIFIER,
+    (buf.validate.field).string.pattern = "^(tenants/[a-z][a-z0-9-]{0,62}/configFragments/[a-z][a-z0-9-]{0,62})?$"
+  ];
+  // display_name is a human label.
+  string display_name = 2 [(buf.validate.field).string.max_len = 128];
+  // description says what the config fragment does and what it expects from the node.
+  string description = 3 [(buf.validate.field).string.max_len = 4096];
+  // etag guards against lost updates (AIP-154).
+  string etag = 4 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // create_time is when the config fragment was created.
+  google.protobuf.Timestamp create_time = 5 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// ConfigFragmentVersion is an immutable version of a config fragment. A group pins the version it uses, so a config fragment
+// edit never changes a running fleet by itself. Resource name:
+// tenants/{tenant}/configFragments/{config_fragment}/versions/{version} (the version id is a ULID).
+message ConfigFragmentVersion {
+  option (google.api.resource) = {
+    type: "tributary.dev/ConfigFragmentVersion"
+    pattern: "tenants/{tenant}/configFragments/{config_fragment}/versions/{config_fragment_version}"
+  };
+  option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_schema) = {
+    json_schema: {
+      title: "ConfigFragmentVersion"
+      description: "An immutable, validated version of a config fragment."
+      required: ["name"]
+    }
+  };
+
+  // name is the resource name; the id is a ULID.
+  string name = 1 [
+    (google.api.field_behavior) = IDENTIFIER,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/configFragments/[a-z][a-z0-9-]{0,62}/versions/[0-9A-HJKMNP-TV-Z]{26}$"
+  ];
+  // fragment is the configuration this version contributes. String values may contain
+  // `${param}` placeholders for the declared params; a placeholder with no declared param is
+  // rejected when the version is created.
+  tributary.config.v1.ConfigComponents fragment = 2 [(google.api.field_behavior) = REQUIRED];
+  // params are the placeholders a group may set when it applies the config fragment.
+  repeated FragmentParam params = 3 [(buf.validate.field).repeated.max_items = 64];
+  // sha256 is the digest of the canonical encoding of fragment and params.
+  string sha256 = 4 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.pattern = "^([0-9a-f]{64})?$"
+  ];
+  // message is the author's change note.
+  string message = 5 [(buf.validate.field).string.max_len = 1024];
+  // create_time is when the version was created.
+  google.protobuf.Timestamp create_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// FragmentParam declares a value a group can set when it applies the config fragment.
+message FragmentParam {
+  // name is the placeholder name used as `${name}`.
+  string name = 1 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9_]{0,62}$"];
+  // default_value is used when the group sets nothing; empty with `required` set means the
+  // group must set it.
+  string default_value = 2 [(buf.validate.field).string.max_len = 1024];
+  // required means a group applying the config fragment must provide a value.
+  bool required = 3;
+  // description says what the value is.
+  string description = 4 [(buf.validate.field).string.max_len = 1024];
+}
+
+// ConfigFragmentService manages config fragments and their versions (AIP-121, AIP-131, AIP-132, AIP-133).
+service ConfigFragmentService {
+  option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_tag) = {description: "Composable pieces of node configuration"};
+
+  // Get a config fragment.
+  rpc GetConfigFragment(GetConfigFragmentRequest) returns (ConfigFragment) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{name=tenants/*/configFragments/*}"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get a config fragment"
+      description: "Returns one config fragment."
+      tags: "ConfigFragments"
+    };
+  }
+  // List config fragments.
+  rpc ListConfigFragments(ListConfigFragmentsRequest) returns (ListConfigFragmentsResponse) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{parent=tenants/*}/configFragments"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List config fragments"
+      description: "Lists the config fragments of a tenant, paginated."
+      tags: "ConfigFragments"
+    };
+  }
+  // Create a config fragment.
+  rpc CreateConfigFragment(CreateConfigFragmentRequest) returns (ConfigFragment) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {
+      post: "/v1/{parent=tenants/*}/configFragments"
+      body: "config_fragment"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Create a config fragment"
+      description: "Creates an empty config fragment. Add content with CreateConfigFragmentVersion."
+      tags: "ConfigFragments"
+    };
+  }
+  // Create a config fragment version.
+  rpc CreateConfigFragmentVersion(CreateConfigFragmentVersionRequest) returns (ConfigFragmentVersion) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {
+      post: "/v1/{parent=tenants/*/configFragments/*}/versions"
+      body: "fragment_version"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Create a config fragment version"
+      description: "Validates the fragment (schema, VRL, references inside the fragment, params) and stores it as an immutable version. Rejected whole if anything is invalid."
+      tags: "ConfigFragments"
+    };
+  }
+  // Get a config fragment version.
+  rpc GetConfigFragmentVersion(GetConfigFragmentVersionRequest) returns (ConfigFragmentVersion) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{name=tenants/*/configFragments/*/versions/*}"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get a config fragment version"
+      description: "Returns one immutable config fragment version."
+      tags: "ConfigFragments"
+    };
+  }
+  // List config fragment versions.
+  rpc ListConfigFragmentVersions(ListConfigFragmentVersionsRequest) returns (ListConfigFragmentVersionsResponse) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{parent=tenants/*/configFragments/*}/versions"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List config fragment versions"
+      description: "Lists the versions of a config fragment, newest first."
+      tags: "ConfigFragments"
+    };
+  }
+}
+
+// GetConfigFragmentRequest is the request for GetConfigFragment.
+message GetConfigFragmentRequest {
+  // name is the resource name.
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {type: "tributary.dev/ConfigFragment"},
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/configFragments/[a-z][a-z0-9-]{0,62}$"
+  ];
+}
+
+// GetConfigFragmentVersionRequest is the request for GetConfigFragmentVersion.
+message GetConfigFragmentVersionRequest {
+  // name is the resource name.
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {type: "tributary.dev/ConfigFragmentVersion"},
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/configFragments/[a-z][a-z0-9-]{0,62}/versions/[0-9A-HJKMNP-TV-Z]{26}$"
+  ];
+}
+
+// ListConfigFragmentsRequest is the request for ListConfigFragments.
+message ListConfigFragmentsRequest {
+  // parent is the parent resource name.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // page_size is the maximum number of items (default 100, max 1000).
+  int32 page_size = 2 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 1000
+  }];
+  // page_token continues a previous listing.
+  string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+}
+
+// ListConfigFragmentsResponse is the response for ListConfigFragments.
+message ListConfigFragmentsResponse {
+  // config_fragments is one page.
+  repeated ConfigFragment config_fragments = 1 [(buf.validate.field).repeated.max_items = 1000];
+  // next_page_token is empty on the last page.
+  string next_page_token = 2 [(buf.validate.field).string.max_len = 1024];
+}
+
+// ListConfigFragmentVersionsRequest is the request for ListConfigFragmentVersions.
+message ListConfigFragmentVersionsRequest {
+  // parent is the parent resource name.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/configFragments/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // page_size is the maximum number of items (default 100, max 1000).
+  int32 page_size = 2 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 1000
+  }];
+  // page_token continues a previous listing.
+  string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+}
+
+// ListConfigFragmentVersionsResponse is the response for ListConfigFragmentVersions.
+message ListConfigFragmentVersionsResponse {
+  // fragment_versions is one page.
+  repeated ConfigFragmentVersion fragment_versions = 1 [(buf.validate.field).repeated.max_items = 1000];
+  // next_page_token is empty on the last page.
+  string next_page_token = 2 [(buf.validate.field).string.max_len = 1024];
+}
+
+// CreateConfigFragmentRequest is the request for CreateConfigFragment.
+message CreateConfigFragmentRequest {
+  // parent is the tenant resource name.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // config_fragment_id is the client-chosen id (AIP-133).
+  string config_fragment_id = 2 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9-]{0,62}$"];
+  // config fragment is the config fragment to create.
+  ConfigFragment config_fragment = 3 [(google.api.field_behavior) = REQUIRED];
+  // request_id makes the call idempotent (AIP-155); a ULID.
+  string request_id = 4 [(buf.validate.field).string.pattern = "^([0-9A-HJKMNP-TV-Z]{26})?$"];
+}
+
+// CreateConfigFragmentVersionRequest is the request for CreateConfigFragmentVersion.
+message CreateConfigFragmentVersionRequest {
+  // parent is the config fragment resource name.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/configFragments/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // fragment_version carries the fragment, params and change note.
+  ConfigFragmentVersion fragment_version = 2 [(google.api.field_behavior) = REQUIRED];
+  // request_id makes the call idempotent (AIP-155); a ULID.
+  string request_id = 3 [(buf.validate.field).string.pattern = "^([0-9A-HJKMNP-TV-Z]{26})?$"];
+}

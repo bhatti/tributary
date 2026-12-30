@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.runtime.prv;
+
+import "buf/validate/validate.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Runtime Reports"
+    version: "1.0"
+    description: "Results the node runtime reports to its embedder. Internal contract, not an HTTP endpoint."
+  }
+};
+
+// ReloadReport is the outcome of swapping in a new configuration generation.
+message ReloadReport {
+  // generation is the generation now serving (1 is the one started with the node).
+  uint64 generation = 1 [(buf.validate.field).uint64.gte = 1];
+  // abandoned_events are events the old generation had not finished when the drain budget ran
+  // out; they were counted as dropped (`shutdown`). Zero when the drain completed.
+  uint64 abandoned_events = 2 [(buf.validate.field).uint64.gte = 0];
+}

@@ -1,0 +1,174 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Optional thin-worker agent: it listens on no port and keeps one outbound `wss` session to the
+# control plane, so it works behind a firewall or NAT (here it simply goes through the same
+# Service). It authenticates with a short-lived token from its own Secret
+# `gateway-token-<pod name>`. The cluster signing key stays with the control plane: a CronJob
+# mints tokens (same binary) and applies them as Secrets with kubectl, under a Role that can only
+# touch Secrets of this namespace. An agent pod never holds the key. One pod per Secret name, so
+# this variant runs one replica; add another StatefulSet (and its node id below) per extra worker.
+#
+# You provide: Secrets `tributary-node-jwt`, `tributary-node-pki` (control.yaml) and
+# `tributary-enroll` (agent.yaml). The kubelet refreshes the mounted token; the worker re-reads
+# the file on every dial and renews 60 s before expiry.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tributary-thin-agent
+data:
+  agent.yaml: |
+    capabilities: [CAPABILITY_DATA]
+    telemetry: {metricsListen: "0.0.0.0:9464"}
+  release.yaml: |
+    name: tributary
+    version: 1.0.0
+    node: {id: agent, listen_addr: "127.0.0.1:0"}
+    runtime:
+      db: {connection_string: "sqlite:///var/lib/tributary/node.db", auto_migrate: true}
+      security: {disable_auth: true, mtls: {enable_mtls: false}}
+      services: {profile: thin_worker}
+      gateway:
+        ws_url: wss://tributary-control:8000/ws
+        tenant_id: tributary
+        jwt_token_file: /etc/tributary/gateway/token
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tributary-token-renewer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: tributary-token-renewer
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: tributary-token-renewer
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: tributary-token-renewer}
+subjects:
+  - {kind: ServiceAccount, name: tributary-token-renewer}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: tributary-token-renewer
+spec:
+  schedule: "*/20 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 3
+      ttlSecondsAfterFinished: 3600
+      template:
+        spec:
+          serviceAccountName: tributary-token-renewer
+          restartPolicy: OnFailure
+          securityContext: {runAsNonRoot: true, runAsUser: 65532, seccompProfile: {type: RuntimeDefault}}
+          initContainers:
+            - name: mint
+              image: tributary
+              imagePullPolicy: IfNotPresent
+              args:
+                - gateway-token
+                - --key-file=/etc/tributary/jwt/jwt-es256.pem
+                - --node-id=tributary-thin-agent-0
+                - --ttl=1h
+                - --secret-manifest=/work/secrets.yaml
+              securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+              volumeMounts:
+                - {name: jwt, mountPath: /etc/tributary/jwt, readOnly: true}
+                - {name: work, mountPath: /work}
+          containers:
+            - name: apply
+              image: registry.k8s.io/kubectl:v1.31.0
+              imagePullPolicy: IfNotPresent
+              args: [apply, -f, /work/secrets.yaml]
+              securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+              volumeMounts:
+                - {name: work, mountPath: /work, readOnly: true}
+          volumes:
+            - name: jwt
+              secret: {secretName: tributary-node-jwt}
+            - name: work
+              emptyDir: {medium: Memory}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tributary-thin-agent
+spec:
+  clusterIP: None
+  selector: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: agent, app.kubernetes.io/variant: thin}
+  ports:
+    - {name: metrics, port: 9464}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: tributary-thin-agent
+spec:
+  serviceName: tributary-thin-agent
+  replicas: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: agent, app.kubernetes.io/variant: thin}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: agent, app.kubernetes.io/variant: thin}
+    spec:
+      terminationGracePeriodSeconds: 45
+      securityContext: {runAsNonRoot: true, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: tributary
+          image: tributary
+          imagePullPolicy: IfNotPresent
+          args:
+            - run
+            - --config=/etc/tributary/agent.yaml
+            - --release-config=/etc/tributary/release.yaml
+            - --leader=control
+            - --state-dir=/var/lib/tributary/state
+            - --drain-timeout=30
+          env:
+            - name: PLEXSPACES_NODE_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            # The gateway trusts the cluster CA for the control plane's certificate.
+            - {name: SSL_CERT_FILE, value: /etc/tributary/pki/ca.crt}
+            - name: TRIBUTARY_ENROLL_TOKEN
+              valueFrom: {secretKeyRef: {name: tributary-enroll, key: token, optional: true}}
+          ports:
+            - {name: metrics, containerPort: 9464}
+          startupProbe: {httpGet: {path: /live, port: metrics}, periodSeconds: 2, failureThreshold: 30}
+          livenessProbe: {httpGet: {path: /live, port: metrics}, periodSeconds: 10}
+          readinessProbe: {httpGet: {path: /ready, port: metrics}, periodSeconds: 5}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /etc/tributary, readOnly: true}
+            - {name: pki, mountPath: /etc/tributary/pki, readOnly: true}
+            - {name: gateway, mountPath: /etc/tributary/gateway, readOnly: true}
+            - {name: state, mountPath: /var/lib/tributary}
+      volumes:
+        - name: config
+          configMap: {name: tributary-thin-agent}
+        - name: pki
+          secret: {secretName: tributary-node-pki}
+        - name: gateway
+          secret: {secretName: gateway-token-tributary-thin-agent-0}
+  volumeClaimTemplates:
+    - metadata: {name: state}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 1Gi}}

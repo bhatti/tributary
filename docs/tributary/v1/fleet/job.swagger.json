@@ -1,0 +1,591 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Tributary Fleet Jobs API",
+    "description": "One-shot jobs (restart, drain) on the nodes a selector picks. Each selected node gets the job once, through the same slot limits as a rollout.",
+    "version": "1.0"
+  },
+  "tags": [
+    {
+      "name": "JobService",
+      "description": "Jobs"
+    }
+  ],
+  "schemes": [
+    "https"
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/v1/{name}": {
+      "get": {
+        "summary": "Get a job",
+        "description": "Returns the job with how many nodes are pending, granted, completed or failed. Needs the viewer role.",
+        "operationId": "GetJob",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/Job"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "name is the resource name.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+/jobs/[^/]+"
+          }
+        ],
+        "tags": [
+          "Jobs"
+        ]
+      }
+    },
+    "/v1/{name}/cancel": {
+      "post": {
+        "summary": "Cancel a job",
+        "description": "Stops granting the job to more nodes; nodes already told to act finish. Needs the operator role.",
+        "operationId": "CancelJob",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/Job"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "name is the resource name.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+/jobs/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/CancelJobBody"
+            }
+          }
+        ],
+        "tags": [
+          "Jobs"
+        ]
+      }
+    },
+    "/v1/{name}/retry": {
+      "post": {
+        "summary": "Retry a job",
+        "description": "Gives every failed node (or a failed control-plane run) a fresh set of attempts; completed nodes are not run again. Not allowed for a cancelled job; an expired job is refused. Needs the operator role.",
+        "operationId": "RetryJob",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/Job"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "name is the resource name.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+/jobs/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/RetryJobBody"
+            }
+          }
+        ],
+        "tags": [
+          "Jobs"
+        ]
+      }
+    },
+    "/v1/{parent}/jobs": {
+      "get": {
+        "summary": "List jobs",
+        "description": "Lists the jobs of a tenant, oldest first. Needs the viewer role.",
+        "operationId": "ListJobs",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/ListJobsResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "parent is the tenant.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+"
+          },
+          {
+            "name": "pageSize",
+            "description": "page_size is the maximum number of items (default 100, max 1000).",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "page_token continues a previous listing.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "Jobs"
+        ]
+      },
+      "post": {
+        "summary": "Create a job",
+        "description": "Restarts or drains the nodes a selector picks, a few at a time. Needs the operator role.",
+        "operationId": "CreateJob",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/Job"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "parent is the tenant.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+"
+          },
+          {
+            "name": "job",
+            "description": "job is what to do.",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/Job",
+              "required": [
+                "job"
+              ]
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "request_id makes the call idempotent (AIP-155): a retry with the same id returns the first job instead of creating another. A ULID.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "Jobs"
+        ]
+      }
+    },
+    "/v1/{parent}/results": {
+      "get": {
+        "summary": "List job results",
+        "description": "Lists what each node reported for the job (success, detail and output), by node id. Needs the viewer role.",
+        "operationId": "ListJobResults",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/ListJobResultsResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "parent is the job.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+/jobs/[^/]+"
+          },
+          {
+            "name": "pageSize",
+            "description": "page_size is the maximum number of items (default 100, max 1000).",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "page_token continues a previous listing.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "Jobs"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "Any": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": {}
+    },
+    "CancelJobBody": {
+      "type": "object",
+      "description": "CancelJobRequest is the request for CancelJob."
+    },
+    "CollectDiagnosticsSpec": {
+      "type": "object",
+      "description": "CollectDiagnosticsSpec makes each node report a snapshot of its own metrics (Prometheus text, at most 64 KiB), read with ListJobResults."
+    },
+    "DrainSpec": {
+      "type": "object",
+      "properties": {
+        "timeout": {
+          "type": "string",
+          "description": "timeout bounds the flush; empty means 30 seconds."
+        }
+      },
+      "description": "DrainSpec flushes the node and stops it for good (exit 0)."
+    },
+    "Job": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "name is the resource name."
+        },
+        "restart": {
+          "$ref": "#/definitions/RestartSpec",
+          "description": "restart restarts each selected node."
+        },
+        "drain": {
+          "$ref": "#/definitions/DrainSpec",
+          "description": "drain stops each selected node for good."
+        },
+        "collectDiagnostics": {
+          "$ref": "#/definitions/CollectDiagnosticsSpec",
+          "description": "collect_diagnostics returns each node's metrics snapshot."
+        },
+        "previewFleet": {
+          "$ref": "#/definitions/PreviewFleetSpec",
+          "description": "preview_fleet runs on the control plane (no selector); see PreviewFleetSpec."
+        },
+        "pruneJobs": {
+          "$ref": "#/definitions/PruneJobsSpec",
+          "description": "prune_jobs runs on the control plane (no selector); see PruneJobsSpec."
+        },
+        "selector": {
+          "$ref": "#/definitions/NodeSelector",
+          "description": "selector picks the nodes (by enrollment labels and facts); an empty selector picks every node."
+        },
+        "maxConcurrent": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_concurrent is how many nodes act at once (default 1)."
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "description": "create_time is when the job was created.",
+          "readOnly": true
+        },
+        "pending": {
+          "type": "integer",
+          "format": "int64",
+          "description": "pending is the number of selected nodes that have not acted yet.",
+          "readOnly": true
+        },
+        "granted": {
+          "type": "integer",
+          "format": "int64",
+          "description": "granted is the number of nodes told to act and not yet reported.",
+          "readOnly": true
+        },
+        "completed": {
+          "type": "integer",
+          "format": "int64",
+          "description": "completed is the number of nodes that acted.",
+          "readOnly": true
+        },
+        "failed": {
+          "type": "integer",
+          "format": "int64",
+          "description": "failed is the number of nodes that could not act.",
+          "readOnly": true
+        },
+        "unreached": {
+          "type": "integer",
+          "format": "int64",
+          "description": "unreached is the number of enrolled nodes the selector matches (by labels) that have never checked in for this job.",
+          "readOnly": true
+        },
+        "maxAttempts": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_attempts is how many times one node (or the control-plane run) may try the job, counting grants that lapse and runs that fail; retries back off (default 3). `RetryJob` starts a fresh set."
+        },
+        "ttl": {
+          "type": "string",
+          "description": "ttl is how long the job keeps applying after creation (default 24h, at most 7d). Nodes that\ncheck in later than that never receive it."
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "description": "expire_time is create_time plus ttl.",
+          "readOnly": true
+        },
+        "state": {
+          "$ref": "#/definitions/JobState",
+          "description": "state is derived from the counts, the clock and cancellation.",
+          "readOnly": true
+        }
+      },
+      "description": "Job is one unit of asynchronous work: an action on every node a selector picks. The spec arm\nnames the action; adding a kind means adding an arm here and registering its handler. It is immutable once created and\napplies for 24 hours. Resource name: tenants/{tenant}/jobs/{job} (ULID)."
+    },
+    "JobResult": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "name is the resource name."
+        },
+        "nodeId": {
+          "type": "string",
+          "description": "node_id is the reporting node."
+        },
+        "succeeded": {
+          "type": "boolean",
+          "description": "succeeded is whether the node completed the job."
+        },
+        "detail": {
+          "type": "string",
+          "description": "detail is a short reason when it did not succeed."
+        },
+        "output": {
+          "type": "string",
+          "format": "byte",
+          "description": "output is the node's result data, such as a diagnostics snapshot."
+        },
+        "finishTime": {
+          "type": "string",
+          "format": "date-time",
+          "description": "finish_time is when the leader recorded the result."
+        }
+      },
+      "description": "JobResult is what one node reported for a job. Resource name:\ntenants/{tenant}/jobs/{job}/results/{node}."
+    },
+    "JobState": {
+      "type": "string",
+      "enum": [
+        "JOB_STATE_UNSPECIFIED",
+        "JOB_STATE_RUNNING",
+        "JOB_STATE_COMPLETED",
+        "JOB_STATE_EXPIRED",
+        "JOB_STATE_CANCELLED"
+      ],
+      "default": "JOB_STATE_UNSPECIFIED",
+      "description": "JobState is where a job is in its life.\n\n - JOB_STATE_UNSPECIFIED: JOB_STATE_UNSPECIFIED is never returned.\n - JOB_STATE_RUNNING: JOB_STATE_RUNNING means some selected node has not finished and the job has not expired.\n - JOB_STATE_COMPLETED: JOB_STATE_COMPLETED means every node that checked in finished.\n - JOB_STATE_EXPIRED: JOB_STATE_EXPIRED means the job reached its expire_time with work outstanding.\n - JOB_STATE_CANCELLED: JOB_STATE_CANCELLED means an operator cancelled the job; nothing new is granted."
+    },
+    "ListJobResultsResponse": {
+      "type": "object",
+      "properties": {
+        "results": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/JobResult"
+          },
+          "description": "results is one page, by node id."
+        },
+        "nextPageToken": {
+          "type": "string",
+          "description": "next_page_token is empty on the last page."
+        }
+      },
+      "description": "ListJobResultsResponse is the response for ListJobResults."
+    },
+    "ListJobsResponse": {
+      "type": "object",
+      "properties": {
+        "jobs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/Job"
+          },
+          "description": "jobs is one page, oldest first."
+        },
+        "nextPageToken": {
+          "type": "string",
+          "description": "next_page_token is empty on the last page."
+        }
+      },
+      "description": "ListJobsResponse is the response for ListJobs."
+    },
+    "NodeSelector": {
+      "type": "object",
+      "properties": {
+        "matchLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "match_labels are exact matches, shorthand for an IN requirement with one value."
+        },
+        "requirements": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/Requirement"
+          },
+          "description": "requirements are set-based matches."
+        }
+      },
+      "description": "NodeSelector matches PlexSpaces nodes. A node matches when it satisfies every requirement\nand every match_labels entry (logical AND); express alternatives with separate groups.\n\nKeys come in two namespaces:\n  labels.\u003ckey\u003e  assigned to the node by the control plane at enrollment (trusted; a node\n                cannot choose its own labels or group)\n  facts.\u003ckey\u003e   reported by the node itself (os, arch, version, region...) (useful, not trusted)"
+    },
+    "Operator": {
+      "type": "string",
+      "enum": [
+        "OPERATOR_UNSPECIFIED",
+        "OPERATOR_IN",
+        "OPERATOR_NOT_IN",
+        "OPERATOR_EXISTS",
+        "OPERATOR_NOT_EXISTS"
+      ],
+      "default": "OPERATOR_UNSPECIFIED",
+      "description": "Operator compares a node's value with the requirement's values.\n\n - OPERATOR_UNSPECIFIED: OPERATOR_UNSPECIFIED is invalid.\n - OPERATOR_IN: OPERATOR_IN means the node's value is one of values.\n - OPERATOR_NOT_IN: OPERATOR_NOT_IN means the node's value is none of values, or the key is absent.\n - OPERATOR_EXISTS: OPERATOR_EXISTS means the node has the key.\n - OPERATOR_NOT_EXISTS: OPERATOR_NOT_EXISTS means the node does not have the key."
+    },
+    "PreviewFleetSpec": {
+      "type": "object",
+      "description": "PreviewFleetSpec runs on the control plane, not on nodes: it composes the config every enrolled\nnode would get from the current groups and reports, per node, the groups matched or why\ncomposition fails (conflicts, unknown versions). Facts are not known for nodes that never\nreported them, so selectors on facts do not match. The result is read with ListJobResults\n(node \"leader\", text output, at most 64 KiB). Use it before applying a group."
+    },
+    "PruneJobsSpec": {
+      "type": "object",
+      "properties": {
+        "retention": {
+          "type": "string",
+          "description": "retention is how long a finished job is kept; empty means 7 days."
+        }
+      },
+      "description": "PruneJobsSpec runs on the control plane: it deletes jobs that are no longer running (completed,\ncancelled or expired) once `retention` has passed since they ended, with their per-node state,\nresults and leases. Running jobs and the prune job itself are never touched. The result is the\nnumber of jobs removed."
+    },
+    "Requirement": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string",
+          "description": "key is labels.\u003cname\u003e or facts.\u003cname\u003e."
+        },
+        "operator": {
+          "$ref": "#/definitions/Operator",
+          "description": "operator is how values are compared."
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "values are the operands: one or more for IN and NOT_IN, none for EXISTS and NOT_EXISTS."
+        }
+      },
+      "description": "Requirement is one set-based condition on a label or fact."
+    },
+    "RestartSpec": {
+      "type": "object",
+      "description": "RestartSpec drains the node and exits with the restart code so its supervisor starts it again."
+    },
+    "RetryJobBody": {
+      "type": "object",
+      "description": "RetryJobRequest asks for a second go at the nodes (or the control-plane run) that failed."
+    },
+    "Status": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/Any"
+          }
+        }
+      }
+    }
+  }
+}

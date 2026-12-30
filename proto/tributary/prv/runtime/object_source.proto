@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.runtime.prv;
+
+import "buf/validate/validate.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Object Source Checkpoint"
+    version: "1.0"
+    description: "On-disk checkpoint of an object store source. Internal contract, not an HTTP endpoint."
+  }
+};
+
+// ObjectCheckpoint is the persisted set of delivered objects of one object store source.
+message ObjectCheckpoint {
+  // delivered are the object versions that are final downstream: `<location>\0<version>`, where
+  // version is the entity tag, or the size and modification time when the store has none.
+  repeated string delivered = 1 [(buf.validate.field).repeated = {
+    max_items: 10000000
+    items: {
+      string: {
+        min_len: 1
+        max_len: 4096
+      }
+    }
+  }];
+}

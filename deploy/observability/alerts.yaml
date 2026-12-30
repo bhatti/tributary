@@ -1,0 +1,97 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Prometheus alerting rules for a tributary deployment (any Prometheus-compatible ruler). Every
+# metric named here is checked against the source by `make check-observability`.
+groups:
+  - name: tributary-data-path
+    rules:
+      - alert: TributaryEventsDropped
+        expr: sum by (stage, reason) (rate(tributary_events_dropped_total{reason!="filtered"}[5m])) > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "Events are being dropped at {{ $labels.stage }} ({{ $labels.reason }})"
+          description: "Drops other than intentional filtering. Look at the stage's sink or the overflow policy."
+      - alert: TributarySinkCircuitOpen
+        expr: max by (stage) (tributary_sink_circuit_open) == 1
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "The circuit breaker of {{ $labels.stage }} has been open for 5 minutes"
+          description: "The destination keeps failing; events queue or go to the dead-letter file."
+      - alert: TributarySinkDeadLettering
+        expr: sum by (stage) (rate(tributary_events_dead_lettered_total[5m])) > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.stage }} is writing events to its dead-letter file"
+          description: "Replay them once the destination recovers."
+      - alert: TributarySinkSlow
+        expr: histogram_quantile(0.99, sum by (le, stage) (rate(tributary_sink_write_duration_seconds_bucket[5m]))) > 5
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "p99 write latency of {{ $labels.stage }} is above 5 s"
+          description: "Backpressure will reach the sources next."
+      - alert: TributaryQueueBacklog
+        expr: max by (stage) (tributary_sink_queued_events) > 100000
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.stage }} has more than 100000 events queued"
+          description: "The durable queue is filling faster than the sink drains it."
+  - name: tributary-fleet
+    rules:
+      - alert: TributaryAgentsRefused
+        expr: sum by (code) (rate(tributary_fleet_refused_total[5m])) > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "The control plane keeps refusing agents ({{ $labels.code }})"
+          description: "Expired or revoked credentials, or a wrong enrollment token."
+      - alert: TributaryConfigApplyFailing
+        expr: sum(rate(tributary_fleet_config_apply_total{status!="ConfigStatusApplied"}[10m])) > 0
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "Agents fail to apply a granted config"
+          description: "A release is stuck; check `tributary fleet status` and pause or roll it back."
+      - alert: TributaryJobAttemptsFailing
+        expr: sum(rate(tributary_job_attempts_total{outcome="failed"}[15m])) > 0
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "Job attempts are failing permanently"
+          description: "Read `tributary fleet job-results ID`, then `job-retry` once fixed."
+  - name: tributary-control-plane
+    rules:
+      - alert: TributaryAdminErrors
+        expr: |
+          sum(rate(tributary_admin_requests_total{code=~"Internal|Unknown|DataLoss|Unavailable|5.."}[5m]))
+            / sum(rate(tributary_admin_requests_total[5m])) > 0.01
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "More than 1% of admin API requests fail on the server side"
+          description: "Check the control store (object store) and the control replicas' logs."
+      - alert: TributaryAdminSlow
+        expr: histogram_quantile(0.99, sum by (le) (rate(tributary_admin_request_duration_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "p99 admin API latency is above 1 s"
+          description: "The control store is slow or a replica is overloaded."
+  - name: tributary-supervision
+    rules:
+      - alert: TributarySupervisorGaveUp
+        expr: sum by (child_kind) (increase(tributary_supervisor_gave_up_total[10m])) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "A {{ $labels.child_kind }} kept failing and the supervisor stopped restarting it"
+          description: "That component is down until the node restarts; read the node log for the failure."
+      - alert: TributarySupervisorRestarting
+        expr: sum by (child_kind) (increase(tributary_supervisor_restarts_total[15m])) >= 3
+        labels: {severity: warning}
+        annotations:
+          summary: "A {{ $labels.child_kind }} was restarted 3 or more times in 15 minutes"
+          description: "Restarts recover from a one-off failure; repeated ones mean a bug or a bad input."

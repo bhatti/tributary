@@ -1,0 +1,22 @@
+# Follow log files and write each new line to a file, resuming after a crash without skipping a line.
+#   echo "hello" >> /tmp/tributary-tail/app.log
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - id: logs
+    fileTail:
+      include: ["/tmp/tributary-tail/*.log"]
+      stateDir: /tmp/tributary-tail-state   # the checkpoint: how far each file is final downstream
+      start: START_POSITION_BEGINNING
+sinks:
+  - id: out
+    file: {path: /tmp/tributary-tail.ndjson}
+    queuePath: /tmp/tributary-tail-queue.db   # durable: a line is final once it is queued on disk
+pipelines:
+  - id: pass
+    outputs: [{sink: out}]
+    transforms:
+      - vrl: {source: '.attributes.pipeline = "tail-demo"'}
+routes:
+  - source: logs
+    pipeline: pass

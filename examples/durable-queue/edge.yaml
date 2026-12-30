@@ -1,0 +1,19 @@
+# Edge node: accepts OTLP logs and forwards them to a downstream node. The sink queue is a SQLite
+# file, so batches survive a crash while the downstream is unreachable (at-least-once).
+capabilities: [CAPABILITY_DATA]
+sources:
+  - id: otlp
+    otlpGrpc: {listen: "127.0.0.1:0"}
+sinks:
+  - id: upstream
+    queuePath: QUEUE_PATH
+    maxQueuedBatches: 1000
+    retry: {initialBackoff: "0.05s", maxBackoff: "0.5s", maxAttempts: 100}
+    deadLetterPath: DEAD_LETTER_PATH
+    otlpGrpc: {endpoint: "http://UPSTREAM"}
+pipelines:
+  - id: pass
+    outputs: [{sink: upstream}]
+routes:
+  - {source: otlp, pipeline: pass}
+telemetry: {metricsListen: "127.0.0.1:0"}

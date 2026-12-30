@@ -1,0 +1,3 @@
+# The control-plane node: it serves the Admin API and the agents' heartbeats. No pipelines of its own.
+capabilities: [CAPABILITY_CONTROL]
+telemetry: {metricsListen: "0.0.0.0:9464"}

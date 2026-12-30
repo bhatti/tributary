@@ -1,0 +1,21 @@
+[package]
+name = "tributary-config"
+description = "Loads YAML into the NodeConfig proto, validates it, and checks cross references and VRL"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tributary-proto = { path = "../proto" }
+tributary-pipeline = { path = "../pipeline" }
+tributary-kernel = { path = "../kernel" }
+prost = "0.14"
+prost-reflect = { version = "0.16", features = ["serde"] }
+prost-protovalidate = "0.7"
+serde_json = "1"
+serde_yaml_ng = "0.10"
+thiserror = "2"
+
+[lints]
+workspace = true

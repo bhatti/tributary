@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Cluster events (evictions, OOM kills, scheduling and image-pull failures) as log events over
+# OTLP. One replica only: two would deliver every event twice. Needs `list` on `events`
+# cluster-wide, granted below; restrict `namespaces` in the source and use a Role instead if you
+# want less.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tributary-events
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tributary-events
+rules:
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tributary-events
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: tributary-events}
+subjects:
+  - {kind: ServiceAccount, name: tributary-events, namespace: default}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tributary-events
+data:
+  events.yaml: |
+    capabilities: [CAPABILITY_DATA]
+    telemetry: {metricsListen: "0.0.0.0:9464"}
+    sources:
+      - id: events
+        kubernetesEvents: {interval: 10s}
+    sinks:
+      - id: out
+        otlpGrpc: {endpoint: "http://otel-collector:4317"}
+    pipelines:
+      - id: pass
+        outputs: [{sink: out}]
+    routes:
+      - {source: events, pipeline: pass}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tributary-events
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: events}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: events}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9464"
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: tributary-events
+      terminationGracePeriodSeconds: 45
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: tributary
+          image: tributary
+          imagePullPolicy: IfNotPresent
+          args: [run, --config=/etc/tributary/events.yaml, --drain-timeout=30]
+          ports:
+            - {name: metrics, containerPort: 9464}
+          startupProbe: {httpGet: {path: /live, port: metrics}, periodSeconds: 2, failureThreshold: 30}
+          livenessProbe: {httpGet: {path: /live, port: metrics}, periodSeconds: 10}
+          readinessProbe: {httpGet: {path: /ready, port: metrics}, periodSeconds: 5}
+          resources:
+            requests: {cpu: 20m, memory: 48Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /etc/tributary, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: tributary-events}

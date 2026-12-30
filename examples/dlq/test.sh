@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Dead-letter inspection and replay, real processes:
+#   an edge node whose upstream is down gives up on 50 events -> they land in the dead-letter file
+#   -> `dlq summary` counts them -> a healthy receiver starts -> `dlq replay` delivers them intact.
+# Waits on conditions (bounded polling of a metric), never on fixed delays.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/../.." && pwd)"
+TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
+BUILD_LOG="$(cargo build --quiet -p tributary --manifest-path "$ROOT/Cargo.toml" 2>&1)" || { echo "$BUILD_LOG" >&2; echo "FAIL: build" >&2; exit 1; }
+BIN="$TARGET/debug/tributary"
+WORK="$(mktemp -d)"
+PIDS=""
+trap 'rm -rf "$WORK"; for p in $PIDS; do kill -9 "$p" 2>/dev/null || true; done' EXIT
+fail() { echo "FAIL: $*" >&2; exit 1; }
+N=50
+
+DEAD="127.0.0.1:$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
+cat > "$WORK/edge.yaml" <<YAML
+capabilities: [CAPABILITY_DATA]
+sources: [{id: in, otlpGrpc: {listen: "127.0.0.1:0"}}]
+sinks:
+  - id: up
+    deadLetterPath: $WORK/dead.ndjson
+    retry: {initialBackoff: "0.01s", maxBackoff: "0.05s", maxAttempts: 2}
+    otlpGrpc: {endpoint: "http://$DEAD"}
+pipelines: [{id: p, outputs: [{sink: up}], transforms: [{vrl: {source: '.attributes.checked = true'}}]}]
+routes: [{source: in, pipeline: p}]
+telemetry: {metricsListen: "127.0.0.1:0"}
+YAML
+cat > "$WORK/center.yaml" <<YAML
+capabilities: [CAPABILITY_DATA]
+sources: [{id: in, otlpGrpc: {listen: "127.0.0.1:0"}}]
+sinks: [{id: f, file: {path: $WORK/out.ndjson}}]
+pipelines: [{id: p, outputs: [{sink: f}]}]
+routes: [{source: in, pipeline: p}]
+telemetry: {metricsListen: "127.0.0.1:0"}
+YAML
+
+start() { # start NAME CONFIG -> NAME_PID NAME_OTLP NAME_METRICS
+  local name="$1" cfg="$2"
+  mkfifo "$WORK/$name.out"
+  "$BIN" run --config "$cfg" > "$WORK/$name.out" 2> "$WORK/$name.err" &
+  local pid=$!; PIDS="$PIDS $pid"
+  exec 4< "$WORK/$name.out"
+  local otlp="" metrics="" line
+  while read -r line <&4; do
+    case "$line" in
+      *otlp_grpc=*) otlp="${line##*otlp_grpc=}";;
+      *metrics=*)   metrics="${line##*metrics=}";;
+      ready)        break;;
+    esac
+  done
+  [ -n "$otlp" ] && [ -n "$metrics" ] || fail "$name did not report its addresses"
+  eval "${name}_PID=$pid; ${name}_OTLP=$otlp; ${name}_METRICS=$metrics"
+}
+metric() { curl -fsS "http://$1/metrics" | grep "^$2" | grep "$3" | awk '{print int($NF)}' | head -1; }
+
+start edge "$WORK/edge.yaml"
+"$BIN" send-test --endpoint "http://$edge_OTLP" --count $N --batch 10 --service demo | grep -q "sent $N" || fail "send-test"
+gave_up() { [ "$(metric "$edge_METRICS" tributary_events_dead_lettered_total 'stage="sink:up"' || true)" = "$N" ]; }
+for _ in $(seq 1 20000); do gave_up && break; done
+gave_up || fail "events were not dead-lettered"
+kill -TERM "$edge_PID"; wait "$edge_PID" || fail "edge unclean exit"
+
+SUMMARY="$("$BIN" dlq summary "$WORK/dead.ndjson")"
+echo "$SUMMARY" | grep -q "^$N dead-lettered events" || fail "summary: $SUMMARY"
+echo "$SUMMARY" | grep -q "sink:up" || fail "summary does not name the stage"
+
+start center "$WORK/center.yaml"
+"$BIN" dlq replay "$WORK/dead.ndjson" --endpoint "http://$center_OTLP" --batch 20 | grep -q "replayed $N of $N" || fail "replay"
+kill -TERM "$center_PID"; wait "$center_PID" || fail "center unclean exit"
+
+python3 -I - "$WORK/out.ndjson" "$N" <<'PY' || fail "replayed content"
+import json, sys
+rows = [json.loads(l) for l in open(sys.argv[1])]
+assert len(rows) == int(sys.argv[2]), len(rows)
+assert all(r["attributes"]["checked"] is True for r in rows), "the edge's transformation survived"
+assert all(r["resource"]["service.name"] == "demo" for r in rows)
+assert sorted(r["severity_number"] for r in rows)[0] == 5
+PY
+echo "PASS dlq: $N events dead-lettered, summarised, and replayed intact"

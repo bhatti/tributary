@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.fleet.prv;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Node Identity Records"
+    version: "1.0"
+    description: "Records the control plane keeps in the object store to recognise enrolled nodes. Only hashes of secrets are stored. Persisted contract, not an HTTP endpoint."
+  }
+};
+
+// EnrollmentToken lets one node enroll once. The operator receives `<id>.<secret>` when it is
+// created; the store keeps only the hash of the secret. Using it writes a second version of the
+// same log entry, which only one of several racing control-plane replicas can do.
+message EnrollmentToken {
+  // id is the token ULID (the public part of the token).
+  string id = 1 [(buf.validate.field).string.pattern = "^[0-9A-HJKMNP-TV-Z]{26}$"];
+  // secret_hash is the SHA-256 (hex) of the secret part.
+  string secret_hash = 2 [(buf.validate.field).string.pattern = "^[0-9a-f]{64}$"];
+  // labels are given to the node that enrolls with this token; selectors trust them.
+  map<string, string> labels = 3 [(buf.validate.field).map = {
+    max_pairs: 64
+    keys: {
+      string: {
+        min_len: 1
+        max_len: 63
+      }
+    }
+    values: {
+      string: {max_len: 253}
+    }
+  }];
+  // expires is when the token stops working.
+  google.protobuf.Timestamp expires = 4 [(buf.validate.field).required = true];
+  // used_by lists the node ids that enrolled with it, in order.
+  repeated string used_by = 5 [(buf.validate.field).repeated = {
+    max_items: 100000
+    items: {
+      string: {max_len: 256}
+    }
+  }];
+  // max_uses is how many distinct nodes may enroll with the token; 0 means one.
+  uint32 max_uses = 6 [(buf.validate.field).uint32.lte = 100000];
+}
+
+// NodeRecord is what the control plane knows about an enrolled node.
+message NodeRecord {
+  // node_id is the PlexSpaces node id.
+  string node_id = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 256
+  }];
+  // secret_hash is the SHA-256 (hex) of the node's secret.
+  string secret_hash = 2 [(buf.validate.field).string.pattern = "^[0-9a-f]{64}$"];
+  // labels were assigned at enrollment and are the only labels group selectors see.
+  map<string, string> labels = 3 [(buf.validate.field).map = {
+    max_pairs: 64
+    keys: {
+      string: {
+        min_len: 1
+        max_len: 63
+      }
+    }
+    values: {
+      string: {max_len: 253}
+    }
+  }];
+  // enrolled is when the node enrolled.
+  google.protobuf.Timestamp enrolled = 4;
+  // revoked is set when an operator revoked the node; a revoked node is refused.
+  bool revoked = 5;
+}

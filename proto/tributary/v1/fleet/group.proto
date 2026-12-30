@@ -1,0 +1,719 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.fleet.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "plexspaces/v1/security/access.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+import "tributary/v1/config/config.proto";
+import "tributary/v1/fleet/admin.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Fleet API"
+    version: "1.0"
+    description: "Groups select nodes by labels and facts and apply config fragments to them; releases roll changes out as all-at-once, rolling or canary. Membership and liveness come from PlexSpaces nodes; there is no Node resource and no group inheritance. A node runs the composition of the config fragments of every group that selects it."
+  }
+  schemes: HTTPS
+  consumes: "application/json"
+  produces: "application/json"
+};
+
+// Group selects nodes and says which config fragments apply to them.
+// Resource name: tenants/{tenant}/groups/{group}.
+//
+// Groups do not nest or inherit. Several groups may select the same node; the node then runs
+// the union of their config fragments, and two config fragments defining the same component id is a conflict that is
+// reported when the change is previewed, never silently resolved by ordering.
+message Group {
+  option (google.api.resource) = {
+    type: "tributary.dev/Group"
+    pattern: "tenants/{tenant}/groups/{group}"
+  };
+  option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_schema) = {
+    json_schema: {
+      title: "Group"
+      description: "A node selector plus the config fragments, software version and rollout policy that apply to the nodes it selects."
+      required: ["name"]
+    }
+    example: "{\"name\":\"tenants/acme/groups/edge-eu\",\"selector\":{\"matchLabels\":{\"labels.group\":\"edge\",\"facts.region\":\"eu\"}},\"fragments\":[{\"fragmentVersion\":\"tenants/acme/configFragments/otlp-in/versions/01JABCDEFGHJKMNPQRSTVWXYZ0\"}]}"
+  };
+
+  // name is the resource name; empty in a create request.
+  string name = 1 [
+    (google.api.field_behavior) = IDENTIFIER,
+    (buf.validate.field).string.pattern = "^(tenants/[a-z][a-z0-9-]{0,62}/groups/[a-z][a-z0-9-]{0,62})?$"
+  ];
+  // display_name is a human label.
+  string display_name = 2 [(buf.validate.field).string.max_len = 128];
+  // selector picks the nodes. An empty selector selects every node.
+  NodeSelector selector = 3;
+  // config fragments are the config fragment versions applied to selected nodes, with their parameter values.
+  repeated FragmentRef fragments = 4 [(buf.validate.field).repeated.max_items = 256];
+  // desired_software_version is the software release selected nodes should run. Upgrades use
+  // the same release and rollout mechanism as config; there is no separate upgrade workflow.
+  // Empty means "do not manage the software version".
+  string desired_software_version = 5 [(buf.validate.field).string.max_len = 64];
+  // rollout is how a change to config fragments or software version reaches the selected nodes.
+  RolloutPolicy rollout = 6;
+  // etag guards against lost updates (AIP-154).
+  string etag = 7 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // current_release is the release nodes are being moved to or have reached.
+  string current_release = 8 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (google.api.resource_reference) = {type: "tributary.dev/Release"},
+    (buf.validate.field).string.max_len = 512
+  ];
+  // convergence summarises how many selected nodes run current_release.
+  Convergence convergence = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// NodeSelector matches PlexSpaces nodes. A node matches when it satisfies every requirement
+// and every match_labels entry (logical AND); express alternatives with separate groups.
+//
+// Keys come in two namespaces:
+//   labels.<key>  assigned to the node by the control plane at enrollment (trusted; a node
+//                 cannot choose its own labels or group)
+//   facts.<key>   reported by the node itself (os, arch, version, region...) (useful, not trusted)
+message NodeSelector {
+  // match_labels are exact matches, shorthand for an IN requirement with one value.
+  map<string, string> match_labels = 1 [(buf.validate.field).map = {
+    max_pairs: 64
+    keys: {
+      string: {pattern: "^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$"}
+    }
+    values: {
+      string: {max_len: 253}
+    }
+  }];
+  // requirements are set-based matches.
+  repeated Requirement requirements = 2 [(buf.validate.field).repeated.max_items = 32];
+}
+
+// Requirement is one set-based condition on a label or fact.
+message Requirement {
+  // key is labels.<name> or facts.<name>.
+  string key = 1 [(buf.validate.field).string.pattern = "^(labels|facts)\\.[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$"];
+  // operator is how values are compared.
+  Operator operator = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // values are the operands: one or more for IN and NOT_IN, none for EXISTS and NOT_EXISTS.
+  repeated string values = 3 [(buf.validate.field).repeated = {
+    max_items: 64
+    items: {
+      string: {max_len: 253}
+    }
+  }];
+}
+
+// Operator compares a node's value with the requirement's values.
+enum Operator {
+  // OPERATOR_UNSPECIFIED is invalid.
+  OPERATOR_UNSPECIFIED = 0;
+  // OPERATOR_IN means the node's value is one of values.
+  OPERATOR_IN = 1;
+  // OPERATOR_NOT_IN means the node's value is none of values, or the key is absent.
+  OPERATOR_NOT_IN = 2;
+  // OPERATOR_EXISTS means the node has the key.
+  OPERATOR_EXISTS = 3;
+  // OPERATOR_NOT_EXISTS means the node does not have the key.
+  OPERATOR_NOT_EXISTS = 4;
+}
+
+// FragmentRef applies one pinned config fragment version to a group, with parameter values.
+message FragmentRef {
+  // fragment_version is the exact version used (never "latest": a config fragment edit must not change a
+  // running fleet without a release).
+  string fragment_version = 1 [
+    (google.api.resource_reference) = {type: "tributary.dev/ConfigFragmentVersion"},
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/configFragments/[a-z][a-z0-9-]{0,62}/versions/[0-9A-HJKMNP-TV-Z]{26}$"
+  ];
+  // params set the config fragment's declared parameters.
+  map<string, string> params = 2 [(buf.validate.field).map = {
+    max_pairs: 64
+    keys: {
+      string: {pattern: "^[a-z][a-z0-9_]{0,62}$"}
+    }
+    values: {
+      string: {max_len: 1024}
+    }
+  }];
+}
+
+// RolloutPolicy says how a release moves through the selected nodes. Software upgrades and
+// config changes use the same policy.
+message RolloutPolicy {
+  // strategy is how nodes are sequenced (default: rolling).
+  oneof strategy {
+    // all_at_once offers the release to every selected node immediately.
+    AllAtOnce all_at_once = 1;
+    // rolling moves nodes in batches.
+    Rolling rolling = 2;
+    // canary moves a small cohort first, waits, then continues rolling.
+    Canary canary = 3;
+  }
+  // health_gate decides whether the rollout may continue after each step.
+  HealthGate health_gate = 4;
+  // auto_rollback returns all nodes already moved to the previous release when the gate fails.
+  bool auto_rollback = 5;
+  // reconnect_jitter is the longest random delay before a node pulls, so a release does not
+  // become a thundering herd (default 30 s).
+  google.protobuf.Duration reconnect_jitter = 6 [(buf.validate.field).duration = {
+    gte: {}
+    lte: {seconds: 3600}
+  }];
+}
+
+// AllAtOnce has no settings.
+message AllAtOnce {}
+
+// Rolling moves selected nodes in batches.
+message Rolling {
+  // max_unavailable_percent bounds nodes updating at once (default 10).
+  uint32 max_unavailable_percent = 1 [(buf.validate.field).uint32.lte = 100];
+  // max_concurrent bounds nodes updating at once (0 = no absolute limit).
+  uint32 max_concurrent = 2 [(buf.validate.field).uint32.lte = 100000];
+  // pause_between_batches waits after each batch (default 0).
+  google.protobuf.Duration pause_between_batches = 3 [(buf.validate.field).duration = {
+    gte: {}
+    lte: {seconds: 86400}
+  }];
+}
+
+// Canary moves a cohort first. The cohort is chosen by cohort_selector (for example
+// labels.canary=true) or, if that is empty, by a stable hash of node ids up to percent.
+message Canary {
+  // cohort_selector picks the canary nodes among the selected ones.
+  NodeSelector cohort_selector = 1;
+  // percent is the share of selected nodes used when cohort_selector is empty (1-50, default 5).
+  uint32 percent = 2 [(buf.validate.field).uint32.lte = 50];
+  // bake_time is how long the canary must stay healthy before the rest continue (default 10 min).
+  google.protobuf.Duration bake_time = 3 [(buf.validate.field).duration = {
+    gte: {}
+    lte: {seconds: 604800}
+  }];
+  // then is how the remaining nodes move after the canary passes.
+  Rolling then = 4;
+}
+
+// HealthGate is checked after every step of a rollout.
+message HealthGate {
+  // max_failed_percent is the share of nodes in the step allowed to fail to apply or to
+  // report healthy (default 0: any failure stops the rollout).
+  uint32 max_failed_percent = 1 [(buf.validate.field).uint32.lte = 100];
+  // min_healthy_time is how long a node must report healthy after applying (default 60 s).
+  google.protobuf.Duration min_healthy_time = 2 [(buf.validate.field).duration = {
+    gte: {}
+    lte: {seconds: 86400}
+  }];
+}
+
+// Convergence counts selected nodes by state.
+message Convergence {
+  // members is the number of nodes currently selected.
+  uint32 members = 1 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // on_desired is the number reporting current_release applied.
+  uint32 on_desired = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // failed is the number whose last apply failed.
+  uint32 failed = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // pending is the number not yet reporting.
+  uint32 pending = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// Release is an immutable snapshot of a group's config fragments, software version and rollout policy, with
+// the state of its rollout. Every change to those fields creates a release.
+// Resource name: tenants/{tenant}/groups/{group}/releases/{release} (ULID).
+message Release {
+  option (google.api.resource) = {
+    type: "tributary.dev/Release"
+    pattern: "tenants/{tenant}/groups/{group}/releases/{release}"
+  };
+  option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_schema) = {
+    json_schema: {
+      title: "Release"
+      description: "An immutable snapshot of what a group applies, and the progress of rolling it out."
+      required: ["name"]
+    }
+  };
+
+  // name is the resource name.
+  string name = 1 [
+    (google.api.field_behavior) = IDENTIFIER,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/groups/[a-z][a-z0-9-]{0,62}/releases/[0-9A-HJKMNP-TV-Z]{26}$"
+  ];
+  // config fragments is the snapshot of the group's config fragment references.
+  repeated FragmentRef fragments = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 256
+  ];
+  // software_version is the snapshot of the desired software version.
+  string software_version = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // rollout is the snapshot of the policy this release uses.
+  RolloutPolicy rollout = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // state is where the rollout is.
+  ReleaseState state = 5 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // state_reason says why a release is paused, failed or rolled back.
+  string state_reason = 6 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.max_len = 1024
+  ];
+  // previous is the release nodes return to on rollback.
+  string previous = 7 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.max_len = 512
+  ];
+  // progress counts nodes by state for this release.
+  Convergence progress = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // create_time is when the release was created.
+  google.protobuf.Timestamp create_time = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// ReleaseState is the rollout state machine: PENDING -> CANARY -> ROLLING -> COMPLETED, with
+// PAUSED reachable from the middle states and ROLLED_BACK or FAILED as terminal states.
+enum ReleaseState {
+  // RELEASE_STATE_UNSPECIFIED is never stored.
+  RELEASE_STATE_UNSPECIFIED = 0;
+  // RELEASE_STATE_PENDING means created, not started.
+  RELEASE_STATE_PENDING = 1;
+  // RELEASE_STATE_CANARY means the canary cohort is applying or baking.
+  RELEASE_STATE_CANARY = 2;
+  // RELEASE_STATE_ROLLING means batches are being applied.
+  RELEASE_STATE_ROLLING = 3;
+  // RELEASE_STATE_PAUSED means an operator or a failed gate stopped it; it can resume.
+  RELEASE_STATE_PAUSED = 4;
+  // RELEASE_STATE_COMPLETED means every selected node runs it.
+  RELEASE_STATE_COMPLETED = 5;
+  // RELEASE_STATE_ROLLED_BACK means nodes returned to the previous release.
+  RELEASE_STATE_ROLLED_BACK = 6;
+  // RELEASE_STATE_FAILED means it could not be rolled back cleanly; needs an operator.
+  RELEASE_STATE_FAILED = 7;
+}
+
+// ResolvedConfig is what one node runs: the composition of the config fragments of every group that
+// selects it. It is stored content-addressed and shared by all nodes whose composition is
+// identical. Resource name: tenants/{tenant}/configVersions/{config_version} (ULID).
+message ResolvedConfig {
+  option (google.api.resource) = {
+    type: "tributary.dev/ResolvedConfig"
+    pattern: "tenants/{tenant}/configVersions/{config_version}"
+  };
+  option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_schema) = {
+    json_schema: {
+      title: "ResolvedConfig"
+      description: "The exact node configuration produced by composing config fragments, with the config fragments it came from."
+      required: ["name"]
+    }
+  };
+
+  // name is the resource name.
+  string name = 1 [
+    (google.api.field_behavior) = IDENTIFIER,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/configVersions/[0-9A-HJKMNP-TV-Z]{26}$"
+  ];
+  // config is the node configuration.
+  tributary.config.v1.NodeConfig config = 2 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // sha256 is the digest of the canonical encoding of config.
+  string sha256 = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$"
+  ];
+  // sources lists the config fragment versions each part came from (for audit and "why does this node run X").
+  repeated string fragment_versions = 4 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).repeated.max_items = 1024
+  ];
+}
+
+// Conflict is a clash found while composing config fragments.
+message Conflict {
+  // component is the kind of component, for example "sink".
+  string component = 1 [(buf.validate.field).string.max_len = 32];
+  // id is the clashing component id.
+  string id = 2 [(buf.validate.field).string.max_len = 63];
+  // fragment_versions are the config fragment versions that both define it.
+  repeated string fragment_versions = 3 [(buf.validate.field).repeated.max_items = 64];
+}
+
+// GroupService manages groups, releases and previews (AIP-121, AIP-131 to AIP-135).
+service GroupService {
+  option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_tag) = {description: "Groups, releases and rollouts"};
+
+  // Get a group.
+  rpc GetGroup(GetGroupRequest) returns (Group) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{name=tenants/*/groups/*}"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get a group"
+      description: "Returns one group with its convergence counts."
+      tags: "Groups"
+    };
+  }
+  // List groups.
+  rpc ListGroups(ListGroupsRequest) returns (ListGroupsResponse) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{parent=tenants/*}/groups"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List groups"
+      description: "Lists the groups of a tenant, paginated."
+      tags: "Groups"
+    };
+  }
+  // Create a group.
+  rpc CreateGroup(CreateGroupRequest) returns (Group) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {
+      post: "/v1/{parent=tenants/*}/groups"
+      body: "group"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Create a group"
+      description: "Creates a group and its first release. Send a request_id to make retries safe."
+      tags: "Groups"
+    };
+  }
+  // Update a group.
+  rpc UpdateGroup(UpdateGroupRequest) returns (Group) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {
+      patch: "/v1/{group.name=tenants/*/groups/*}"
+      body: "group"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Update a group"
+      description: "Updates the fields in update_mask. The etag must match. Changing config fragments, software version or rollout creates a release and starts its rollout; a change that would not compose or validate is rejected with the conflicts listed."
+      tags: "Groups"
+    };
+  }
+  // Preview the config of a node.
+  rpc PreviewNodeConfig(PreviewNodeConfigRequest) returns (PreviewNodeConfigResponse) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {
+      post: "/v1/{parent=tenants/*}/previewNodeConfig"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Preview the config of a node"
+      description: "Computes, without changing anything, which groups select a node with the given labels and facts and the configuration they compose to, or the conflicts and validation errors that prevent it. Optionally evaluates a proposed change to one group first."
+      tags: "Groups"
+    };
+  }
+  // Get a release.
+  rpc GetRelease(GetReleaseRequest) returns (Release) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{name=tenants/*/groups/*/releases/*}"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get a release"
+      description: "Returns one release with its rollout state and progress."
+      tags: "Releases"
+    };
+  }
+  // List releases.
+  rpc ListReleases(ListReleasesRequest) returns (ListReleasesResponse) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{parent=tenants/*/groups/*}/releases"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List releases"
+      description: "Lists the releases of a group, newest first."
+      tags: "Releases"
+    };
+  }
+  // Pause a release.
+  rpc PauseRelease(ReleaseActionRequest) returns (Release) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {
+      post: "/v1/{name=tenants/*/groups/*/releases/*}/pause"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Pause a release"
+      description: "Stops moving further nodes. Nodes already moved keep the new config."
+      tags: "Releases"
+    };
+  }
+  // Resume a release.
+  rpc ResumeRelease(ReleaseActionRequest) returns (Release) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {
+      post: "/v1/{name=tenants/*/groups/*/releases/*}/resume"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Resume a release"
+      description: "Continues a paused release from where it stopped."
+      tags: "Releases"
+    };
+  }
+  // Roll back a release.
+  rpc RollbackRelease(ReleaseActionRequest) returns (Release) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {
+      post: "/v1/{name=tenants/*/groups/*/releases/*}/rollback"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Roll back a release"
+      description: "Returns every node already moved to the previous release."
+      tags: "Releases"
+    };
+  }
+  // Get a resolved config.
+  rpc GetResolvedConfig(GetResolvedConfigRequest) returns (ResolvedConfig) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{name=tenants/*/configVersions/*}"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get a resolved config"
+      description: "Returns the exact node configuration a set of nodes runs, with the config fragment versions it was composed from."
+      tags: "ResolvedConfigs"
+    };
+  }
+}
+
+// GetGroupRequest is the request for GetGroup.
+message GetGroupRequest {
+  // name is the resource name.
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {type: "tributary.dev/Group"},
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/groups/[a-z][a-z0-9-]{0,62}$"
+  ];
+}
+
+// GetReleaseRequest is the request for GetRelease.
+message GetReleaseRequest {
+  // name is the resource name.
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {type: "tributary.dev/Release"},
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/groups/[a-z][a-z0-9-]{0,62}/releases/[0-9A-HJKMNP-TV-Z]{26}$"
+  ];
+}
+
+// GetResolvedConfigRequest is the request for GetResolvedConfig.
+message GetResolvedConfigRequest {
+  // name is the resource name.
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {type: "tributary.dev/ResolvedConfig"},
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/configVersions/[0-9A-HJKMNP-TV-Z]{26}$"
+  ];
+}
+
+// ReleaseActionRequest is the request for ReleaseAction.
+message ReleaseActionRequest {
+  // name is the resource name.
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {type: "tributary.dev/Release"},
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/groups/[a-z][a-z0-9-]{0,62}/releases/[0-9A-HJKMNP-TV-Z]{26}$"
+  ];
+  // reason is recorded on the release.
+  string reason = 2 [(buf.validate.field).string.max_len = 1024];
+}
+
+// ListGroupsRequest is the request for ListGroups.
+message ListGroupsRequest {
+  // parent is the parent resource name.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // page_size is the maximum number of items (default 100, max 1000).
+  int32 page_size = 2 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 1000
+  }];
+  // page_token continues a previous listing.
+  string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+}
+
+// ListGroupsResponse is the response for ListGroups.
+message ListGroupsResponse {
+  // groups is one page.
+  repeated Group groups = 1 [(buf.validate.field).repeated.max_items = 1000];
+  // next_page_token is empty on the last page.
+  string next_page_token = 2 [(buf.validate.field).string.max_len = 1024];
+}
+
+// ListReleasesRequest is the request for ListReleases.
+message ListReleasesRequest {
+  // parent is the parent resource name.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/groups/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // page_size is the maximum number of items (default 100, max 1000).
+  int32 page_size = 2 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 1000
+  }];
+  // page_token continues a previous listing.
+  string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+}
+
+// ListReleasesResponse is the response for ListReleases.
+message ListReleasesResponse {
+  // releases is one page.
+  repeated Release releases = 1 [(buf.validate.field).repeated.max_items = 1000];
+  // next_page_token is empty on the last page.
+  string next_page_token = 2 [(buf.validate.field).string.max_len = 1024];
+}
+
+// CreateGroupRequest is the request for CreateGroup.
+message CreateGroupRequest {
+  // parent is the tenant resource name.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // group_id is the client-chosen id (AIP-133).
+  string group_id = 2 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9-]{0,62}$"];
+  // group is the group to create.
+  Group group = 3 [(google.api.field_behavior) = REQUIRED];
+  // request_id makes the call idempotent (AIP-155); a ULID.
+  string request_id = 4 [(buf.validate.field).string.pattern = "^([0-9A-HJKMNP-TV-Z]{26})?$"];
+}
+
+// UpdateGroupRequest is the request for UpdateGroup.
+message UpdateGroupRequest {
+  // group carries the new values; its etag must match.
+  Group group = 1 [(google.api.field_behavior) = REQUIRED];
+  // update_mask lists the fields to change.
+  google.protobuf.FieldMask update_mask = 2;
+  // request_id makes the call idempotent (AIP-155); a ULID.
+  string request_id = 3 [(buf.validate.field).string.pattern = "^([0-9A-HJKMNP-TV-Z]{26})?$"];
+}
+
+// PreviewNodeConfigRequest is the request for PreviewNodeConfig.
+message PreviewNodeConfigRequest {
+  // parent is the tenant resource name.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // labels are the node's assigned labels (without the "labels." prefix).
+  map<string, string> labels = 2 [(buf.validate.field).map = {
+    max_pairs: 64
+    keys: {
+      string: {pattern: "^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$"}
+    }
+    values: {
+      string: {max_len: 253}
+    }
+  }];
+  // facts are the node's reported facts (without the "facts." prefix).
+  map<string, string> facts = 3 [(buf.validate.field).map = {
+    max_pairs: 64
+    keys: {
+      string: {pattern: "^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$"}
+    }
+    values: {
+      string: {max_len: 253}
+    }
+  }];
+  // proposed optionally replaces one group's content for this evaluation only; its name must
+  // identify an existing group (or a new one to try).
+  Group proposed = 4;
+}
+
+// PreviewNodeConfigResponse is the response for PreviewNodeConfig.
+message PreviewNodeConfigResponse {
+  // groups are the groups that select the node.
+  repeated string groups = 1 [(buf.validate.field).repeated.max_items = 1024];
+  // config is the composed configuration; unset when there are conflicts or errors.
+  ResolvedConfig resolved = 2;
+  // conflicts are clashes between config fragments.
+  repeated Conflict conflicts = 3 [(buf.validate.field).repeated.max_items = 1024];
+  // errors are validation problems with the composed configuration.
+  repeated string errors = 4 [(buf.validate.field).repeated.max_items = 1024];
+}

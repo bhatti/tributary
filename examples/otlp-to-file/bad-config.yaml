@@ -1,0 +1,4 @@
+capabilities: [CAPABILITY_DATA]
+sources: [{id: otlp, otlpGrpc: {listen: "127.0.0.1:4317"}}]
+sinks: [{id: file, file: {path: /tmp/x.ndjson}}]
+pipelines: [{id: main, outputs: [{sink: nowhere}]}]

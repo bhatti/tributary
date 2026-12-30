@@ -1,0 +1,18 @@
+# One pipeline, several destinations, each picked by a filter.
+#   archive: every event
+#   alerts:  only errors (severity 17 and above)
+# POST:  curl -X POST --data-binary @events.ndjson -H 'content-type: application/x-ndjson' http://127.0.0.1:8088/v1/events
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - {id: web, http: {listen: "127.0.0.1:8088"}}
+sinks:
+  - {id: archive, file: {path: /tmp/tributary-archive.ndjson}}
+  - {id: alerts, file: {path: /tmp/tributary-alerts.ndjson}}
+pipelines:
+  - id: main
+    outputs:
+      - {sink: archive}
+      - {sink: alerts, filter: '.severity_number >= 17'}
+routes:
+  - {source: web, pipeline: main}

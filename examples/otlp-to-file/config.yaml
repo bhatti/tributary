@@ -1,0 +1,18 @@
+# One node: OTLP logs in on 4317 -> keep INFO and above -> add env, rename svc -> NDJSON file.
+capabilities: [CAPABILITY_DATA]
+sources:
+  - id: otlp
+    otlpGrpc: {listen: "127.0.0.1:4317"}
+sinks:
+  - id: file
+    file: {path: /tmp/tributary-demo.ndjson}
+pipelines:
+  - id: main
+    outputs: [{sink: file}]
+    transforms:
+      - vrl: {source: '.attributes.env = "prod"'}
+      - vrl: {source: '.attributes.service = del(.attributes.seq)'}
+routes:
+  # first matching route wins; events matching no route are dropped and counted as "filtered"
+  - {source: otlp, pipeline: main, filter: ".severity_number >= 9"}
+telemetry: {metricsListen: "127.0.0.1:9464"}

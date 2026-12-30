@@ -1,0 +1,16 @@
+# Receive Prometheus remote-write pushes and write each sample as a metric event to a file.
+# In Prometheus: remote_write: [{url: "http://127.0.0.1:9201/api/v1/write"}]
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - id: rw
+    prometheusRemoteWrite: {listen: "127.0.0.1:9201"}
+sinks:
+  - id: out
+    file: {path: /tmp/tributary-remote-write.ndjson}
+pipelines:
+  - id: pass
+    outputs: [{sink: out}]
+routes:
+  - source: rw
+    pipeline: pass

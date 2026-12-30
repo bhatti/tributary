@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.runtime.prv;
+
+import "buf/validate/validate.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Remote Write Wire Format"
+    version: "1.0"
+    description: "The body of a Prometheus remote-write 1.0 request (Snappy-compressed protobuf), as a wire-compatible subset: field numbers match the published specification, unknown fields are ignored. Not a Tributary endpoint contract."
+  }
+};
+
+// WriteRequest is the body of a remote-write request after Snappy decompression.
+message WriteRequest {
+  // timeseries are the series with their new samples.
+  repeated TimeSeries timeseries = 1 [(buf.validate.field).repeated.max_items = 1000000];
+}
+
+// TimeSeries is one labelled series and its samples.
+message TimeSeries {
+  // labels identify the series; `__name__` is the metric name.
+  repeated Label labels = 1 [(buf.validate.field).repeated.max_items = 1024];
+  // samples are the values, oldest first.
+  repeated Sample samples = 2 [(buf.validate.field).repeated.max_items = 1000000];
+}
+
+// Label is one name and value.
+message Label {
+  // name is the label name.
+  string name = 1 [(buf.validate.field).string.max_len = 4096];
+  // value is the label value.
+  string value = 2 [(buf.validate.field).string.max_len = 65536];
+}
+
+// Sample is one value at one time.
+message Sample {
+  // value is the sample value; NaN marks a stale series.
+  double value = 1;
+  // timestamp is milliseconds since the epoch.
+  int64 timestamp = 2 [(buf.validate.field).int64.gte = 0];
+}

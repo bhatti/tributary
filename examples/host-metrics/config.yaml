@@ -1,0 +1,18 @@
+# Report this host's CPU, memory, disk and network metrics every 15 seconds (OpenTelemetry
+# system.* names) to a file. Send them to a metrics-capable sink in production.
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - id: host
+    hostMetrics:
+      interval: 1s
+      labels: {env: demo}
+sinks:
+  - id: out
+    file: {path: /tmp/tributary-host.ndjson}
+pipelines:
+  - id: pass
+    outputs: [{sink: out}]
+routes:
+  - source: host
+    pipeline: pass

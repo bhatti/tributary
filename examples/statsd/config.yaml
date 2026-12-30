@@ -1,0 +1,16 @@
+# Receive StatsD / DogStatsD metrics over UDP and write them as metric events to a file.
+#   echo 'hits:1|c|#env:prod' | nc -u -w0 127.0.0.1 8125
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - id: sd
+    statsd: {listen: "127.0.0.1:8125"}
+sinks:
+  - id: out
+    file: {path: /tmp/tributary-statsd.ndjson}
+pipelines:
+  - id: pass
+    outputs: [{sink: out}]
+routes:
+  - source: sd
+    pipeline: pass

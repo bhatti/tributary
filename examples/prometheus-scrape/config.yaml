@@ -1,0 +1,21 @@
+# Scrape Prometheus endpoints and write each sample as a metric event to a file.
+# This node scrapes its own /metrics (port 9464); point `targets` at any exporter.
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - id: scrape
+    prometheus_scrape:
+      targets: ["http://127.0.0.1:9464/metrics"]
+      interval: 1s
+      labels: {env: demo}
+sinks:
+  - id: out
+    file: {path: /tmp/tributary-scrape.ndjson}
+pipelines:
+  - id: pass
+    outputs: [{sink: out}]
+routes:
+  - source: scrape
+    pipeline: pass
+    # Keep only the series you pay to store: here the build and event counters.
+    filter: 'starts_with!(.metric.name, "tributary_events")'

@@ -1,0 +1,2 @@
+{"attributes":{"env":"prod","items":3,"service":"cart"},"body":"order placed","resource":{"host":"h1","service.name":"checkout"},"severity_number":9,"severity_text":"INFO","source":"in_gold","span_id":"","time_unix_nano":1700000000000000002,"trace_id":""}
+{"attributes":{"env":"prod","service":"pay"},"body":{"code":500,"retry":true},"resource":{"host":"h1","service.name":"checkout"},"severity_number":17,"severity_text":"ERROR","source":"in_gold","span_id":"1112131415161718","time_unix_nano":1700000000000000003,"trace_id":"0102030405060708090a0b0c0d0e0f10"}

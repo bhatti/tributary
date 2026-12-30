@@ -1,0 +1,17 @@
+# Usage accounting: every source and sink exports events and bytes counters, so how much data
+# came in and went out per source and sink is a PromQL query (see deploy/observability/usage-rules.yaml)
+# or `tributary usage report --prometheus http://prometheus:9090`.
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - {id: web, http: {listen: "127.0.0.1:8088"}}
+sinks:
+  - {id: archive, file: {path: /tmp/tributary-usage-archive.ndjson}}
+  - {id: alerts, file: {path: /tmp/tributary-usage-alerts.ndjson}}
+pipelines:
+  - id: main
+    outputs:
+      - {sink: archive}
+      - {sink: alerts, filter: '.severity_number >= 17'}
+routes:
+  - {source: web, pipeline: main}

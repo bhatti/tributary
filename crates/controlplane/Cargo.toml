@@ -1,0 +1,49 @@
+[package]
+name = "tributary-controlplane"
+description = "Control-plane state on an object store: versioned create-only log and scheduler lease"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tributary-proto = { path = "../proto" }
+tributary-kernel = { path = "../kernel" }
+tributary-config = { path = "../config" }
+object_store = { version = "0.14" }
+prost = "0.14"
+prost-types = "0.14"
+bytes = "1"
+thiserror = "2"
+sha2 = "0.11"
+ulid = "1"
+getrandom = "0.3"
+url = "2"
+tonic = "0.14"
+tracing = "0.1"
+metrics = "0.23"
+axum = "0.8"
+prost-reflect = { version = "0.16", features = ["serde"] }
+serde_json = "1"
+tokio = { version = "1", features = ["net", "rt", "sync", "macros", "time"] }
+plexspaces-grpc-middleware = { workspace = true }
+plexspaces-node = { workspace = true }
+http-body-util = "0.1"
+tower = { version = "0.5", features = ["util"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"] }
+tempfile = "3"
+proptest = "1"
+metrics-exporter-prometheus = { version = "0.15", default-features = false }
+plexspaces-proto = { workspace = true }
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+serde_json = "1"
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+
+[[bench]]
+name = "heartbeat"
+harness = false
+
+[lints]
+workspace = true

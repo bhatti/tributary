@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.runtime.prv;
+
+import "buf/validate/validate.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary File Tail Checkpoint"
+    version: "1.0"
+    description: "On-disk checkpoint of a file tail source. Internal contract, not an HTTP endpoint."
+  }
+};
+
+// TailCheckpoint is the persisted read position of one file tail source.
+message TailCheckpoint {
+  // files are the tracked files.
+  repeated TailFile files = 1 [(buf.validate.field).repeated.max_items = 100000];
+}
+
+// TailFile is the position in one file, identified by device and inode so a rename keeps it.
+message TailFile {
+  // device is the device id of the file system.
+  uint64 device = 1;
+  // inode is the inode number.
+  uint64 inode = 2;
+  // offset is the byte offset up to which every line is final downstream.
+  uint64 offset = 3;
+}

@@ -1,0 +1,574 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Tributary Fleet Admin API",
+    "description": "Nodes, enrollment tokens, software releases, config fragments, groups and jobs of a tenant. Every call carries a PlexSpaces bearer token (`Authorization: Bearer \u003cJWT\u003e`) whose roles must allow the method: viewer reads, operator also changes fleet state, admin (tenant admin) also reads the audit trail. Mutations are audit-logged.",
+    "version": "1.0"
+  },
+  "tags": [
+    {
+      "name": "NodeService",
+      "description": "Enrolled nodes"
+    },
+    {
+      "name": "EnrollmentTokenService",
+      "description": "Enrollment tokens"
+    },
+    {
+      "name": "SoftwareReleaseService",
+      "description": "Signed software releases"
+    },
+    {
+      "name": "AuditService",
+      "description": "Audit trail"
+    }
+  ],
+  "schemes": [
+    "https"
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/v1/{name}": {
+      "get": {
+        "summary": "Get a software release",
+        "description": "Returns one registered release. Needs the viewer role.",
+        "operationId": "GetSoftwareRelease",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/SoftwareRelease"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "name is the resource name.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+/softwareReleases/[^/]+"
+          }
+        ],
+        "tags": [
+          "Software"
+        ]
+      }
+    },
+    "/v1/{name}/revoke": {
+      "post": {
+        "summary": "Revoke a node",
+        "description": "Refuses the node's requests from then on (within the credential cache window). Needs the operator role.",
+        "operationId": "RevokeNode",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/Node"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "name is the node resource name.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+/nodes/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/RevokeNodeBody"
+            }
+          }
+        ],
+        "tags": [
+          "Nodes"
+        ]
+      }
+    },
+    "/v1/{parent}/auditEntries": {
+      "get": {
+        "summary": "List audit entries",
+        "description": "Lists mutations and refused calls, oldest first. Needs the admin role.",
+        "operationId": "ListAuditEntries",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/ListAuditEntriesResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "parent is the tenant.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+"
+          },
+          {
+            "name": "pageSize",
+            "description": "page_size is the maximum number of items (default 100, max 1000).",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "page_token continues a previous listing.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "Audit"
+        ]
+      }
+    },
+    "/v1/{parent}/enrollmentTokens": {
+      "post": {
+        "summary": "Create an enrollment token",
+        "description": "Creates a one-time token; the secret is shown only in this response. The node that redeems it receives the labels. Needs the operator role.",
+        "operationId": "CreateEnrollmentToken",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/IssuedEnrollmentToken"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "parent is the tenant.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/CreateEnrollmentTokenBody"
+            }
+          }
+        ],
+        "tags": [
+          "Enrollment"
+        ]
+      }
+    },
+    "/v1/{parent}/nodes": {
+      "get": {
+        "summary": "List nodes",
+        "description": "Lists the enrolled nodes of a tenant with their labels. Needs the viewer role.",
+        "operationId": "ListNodes",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/ListNodesResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "parent is the tenant.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+"
+          },
+          {
+            "name": "pageSize",
+            "description": "page_size is the maximum number of items (default 100, max 1000).",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "page_token continues a previous listing.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "Nodes"
+        ]
+      }
+    },
+    "/v1/{parent}/softwareReleases": {
+      "get": {
+        "summary": "List software releases",
+        "description": "Lists the registered releases of a tenant. Needs the viewer role.",
+        "operationId": "ListSoftwareReleases",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/ListSoftwareReleasesResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "parent is the tenant.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+"
+          },
+          {
+            "name": "pageSize",
+            "description": "page_size is the maximum number of items (default 100, max 1000).",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "page_token continues a previous listing.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "Software"
+        ]
+      },
+      "post": {
+        "summary": "Register a software release",
+        "description": "Stores a release that was signed by the caller. A version can be registered once. Needs the operator role.",
+        "operationId": "CreateSoftwareRelease",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/SoftwareRelease"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "parent is the tenant.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+"
+          },
+          {
+            "name": "softwareRelease",
+            "description": "software_release is the release to register.",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/SoftwareRelease",
+              "required": [
+                "softwareRelease"
+              ]
+            }
+          },
+          {
+            "name": "softwareReleaseId",
+            "description": "software_release_id is the version, such as 1.4.0.",
+            "in": "query",
+            "required": true,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "Software"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "Any": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": {}
+    },
+    "AuditEntry": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "id is the entry ULID, which sorts by time."
+        },
+        "time": {
+          "type": "string",
+          "format": "date-time",
+          "description": "time is when the call was handled."
+        },
+        "caller": {
+          "type": "string",
+          "description": "caller is the verified user id of the token that made the call."
+        },
+        "method": {
+          "type": "string",
+          "description": "method is the full gRPC method name."
+        },
+        "resource": {
+          "type": "string",
+          "description": "resource is the resource name the call acted on."
+        }
+      },
+      "description": "AuditEntry records one mutation made through the admin API. Persisted contract, kept in the\ncontrol-plane store; not an HTTP endpoint."
+    },
+    "CreateEnrollmentTokenBody": {
+      "type": "object",
+      "properties": {
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "labels are given to the node that enrolls with the token."
+        },
+        "ttl": {
+          "type": "string",
+          "description": "ttl is how long the token can be redeemed (default 24h, max 30d)."
+        },
+        "maxUses": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_uses is how many distinct nodes may enroll with the token (for pods created from one\nmanifest); 0 means one. Each node still receives its own secret."
+        }
+      },
+      "description": "CreateEnrollmentTokenRequest is the request for CreateEnrollmentToken."
+    },
+    "IssuedEnrollmentToken": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "name is the token resource name: tenants/{tenant}/enrollmentTokens/{id}.",
+          "readOnly": true
+        },
+        "token": {
+          "type": "string",
+          "description": "token is `\u003cid\u003e.\u003csecret\u003e`, given to the node once with `run --enroll-token`.",
+          "readOnly": true
+        },
+        "expireTime": {
+          "type": "string",
+          "format": "date-time",
+          "description": "expire_time is when the token stops working.",
+          "readOnly": true
+        }
+      },
+      "description": "IssuedEnrollmentToken is returned once, when the token is created; only its hash is kept."
+    },
+    "ListAuditEntriesResponse": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/AuditEntry"
+          },
+          "description": "entries is one page, oldest first."
+        },
+        "nextPageToken": {
+          "type": "string",
+          "description": "next_page_token is empty on the last page."
+        }
+      },
+      "description": "ListAuditEntriesResponse is the response for ListAuditEntries."
+    },
+    "ListNodesResponse": {
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/Node"
+          },
+          "description": "nodes is one page."
+        },
+        "nextPageToken": {
+          "type": "string",
+          "description": "next_page_token is empty on the last page."
+        }
+      },
+      "description": "ListNodesResponse is the response for ListNodes."
+    },
+    "ListSoftwareReleasesResponse": {
+      "type": "object",
+      "properties": {
+        "softwareReleases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/SoftwareRelease"
+          },
+          "description": "software_releases is one page."
+        },
+        "nextPageToken": {
+          "type": "string",
+          "description": "next_page_token is empty on the last page."
+        }
+      },
+      "description": "ListSoftwareReleasesResponse is the response for ListSoftwareReleases."
+    },
+    "Node": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "name is the resource name; the last segment is the node id.",
+          "readOnly": true
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "labels were assigned at enrollment and are the only labels group selectors see.",
+          "readOnly": true
+        },
+        "enrollTime": {
+          "type": "string",
+          "format": "date-time",
+          "description": "enroll_time is when the node enrolled.",
+          "readOnly": true
+        },
+        "revoked": {
+          "type": "boolean",
+          "description": "revoked is true once an operator revoked the node; its requests are refused.",
+          "readOnly": true
+        }
+      },
+      "description": "Node is an enrolled node. Resource name: tenants/{tenant}/nodes/{node}."
+    },
+    "RevokeNodeBody": {
+      "type": "object",
+      "description": "RevokeNodeRequest is the request for RevokeNode."
+    },
+    "SoftwareRelease": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "name is the resource name; the last segment is the version."
+        },
+        "artifactUri": {
+          "type": "string",
+          "description": "artifact_uri is the object-store URL nodes download from (file://, s3://, gs://, az://)."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "sha256 is the artifact digest (hex)."
+        },
+        "signature": {
+          "type": "string",
+          "format": "byte",
+          "description": "signature is the Ed25519 signature over the hex text of sha256, made client side so the\ncontrol plane never holds the release key."
+        },
+        "healthDeadline": {
+          "type": "string",
+          "description": "health_deadline is how long a node has to confirm the new version before it reverts."
+        }
+      },
+      "description": "SoftwareRelease is a registered, signed software version. It is immutable.\nResource name: tenants/{tenant}/softwareReleases/{version}.",
+      "required": [
+        "artifactUri",
+        "sha256",
+        "signature"
+      ]
+    },
+    "Status": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/Any"
+          }
+        }
+      }
+    }
+  }
+}

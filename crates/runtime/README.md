@@ -1,0 +1,5 @@
+# tributary-runtime
+
+Runs a validated `NodeConfig` on native PlexSpaces actors: OTLP/gRPC source, first-match router, one actor per pipeline (VRL) and per sink (file, OTLP/gRPC, object store, HTTP formats, syslog), `/metrics` `/live` `/ready`, and a drain on shutdown. Bounded by a credit window; when full the client gets `RESOURCE_EXHAUSTED`. Sources beyond OTLP (`connectors/`: HTTP, syslog, TCP and UDP with event breakers, file tail, object store replay, Prometheus scrape, StatsD) and sink relays run as supervised children and restart after a failure (see [operations](../../docs/operations.md#supervision)). Counters keep in = out + dropped at every stage. Embedders and tests can supply their own `BatchWriter`. See [docs/testing.md](../../docs/testing.md) and the demo in [examples/otlp-to-file](../../examples/otlp-to-file).
+
+Pipelines can run as several copies (`shards`, stateless chains only), and the `http` source also takes OTLP/HTTP logs (`POST /v1/logs`): see [configuration](../../docs/configuration.md).

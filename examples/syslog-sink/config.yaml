@@ -1,0 +1,15 @@
+# Forwards log events to a syslog receiver as RFC 5424 messages over TCP (octet-counted).
+# Replace the endpoint; transport TRANSPORT_UDP sends one datagram per event instead.
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - id: app
+    http: {listen: "127.0.0.1:8088"}
+sinks:
+  - id: siem
+    syslog: {endpoint: "127.0.0.1:6514", appName: shipper, facility: 16}
+pipelines:
+  - id: main
+    outputs: [{sink: siem}]
+routes:
+  - {source: app, pipeline: main}

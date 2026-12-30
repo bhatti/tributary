@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.fleet.prv;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+import "tributary/prv/fleet/sync.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Agent Software State"
+    version: "1.0"
+    description: "What an agent keeps on disk about a software update in progress. Persisted contract, not an HTTP endpoint."
+  }
+};
+
+// SoftwareState is written next to the staged binaries (`software-state.pb` in the state
+// directory). It survives the restart into a new version, which is how the new process knows it
+// has to prove itself and how the control plane learns the outcome.
+message SoftwareState {
+  // pending is the update the node restarted into and has not yet confirmed; empty otherwise.
+  PendingUpdate pending = 1;
+  // last_result is the outcome of the most recent update (reported in the next heartbeat).
+  ApplyResult last_result = 2;
+}
+
+// PendingUpdate is a staged version the node must confirm before the deadline or revert.
+message PendingUpdate {
+  // version is the staged software version.
+  string version = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 64
+  }];
+  // previous_version is the version to go back to.
+  string previous_version = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 64
+  }];
+  // deadline is when the new version must have confirmed itself healthy.
+  google.protobuf.Timestamp deadline = 3 [(buf.validate.field).required = true];
+}

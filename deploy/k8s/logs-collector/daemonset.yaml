@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# A stand-alone log collector: one pod per node reads the container logs the kubelet writes under
+# /var/log/pods (CRI format), describes each event with its namespace, pod, uid and container
+# (OpenTelemetry k8s.* attributes taken from the path, so no Kubernetes API access and no RBAC),
+# and forwards them over OTLP. It does not need the control plane; use it on its own or add
+# the node to a fleet later.
+#
+#   kubectl apply -k deploy/k8s/logs-collector
+#
+# Change `endpoint` below to your OTLP receiver. The checkpoint lives on the node (hostPath), so a
+# restarted pod continues where it stopped. Logs are root-owned on most distributions, so the
+# container runs as root with no capabilities and a read-only root file system; the log directory
+# is mounted read-only.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tributary-logs
+data:
+  logs.yaml: |
+    capabilities: [CAPABILITY_DATA]
+    telemetry: {metricsListen: "0.0.0.0:9464"}
+    sources:
+      - id: pods
+        kubernetesLogs: {stateDir: /var/lib/tributary-logs}
+    sinks:
+      - id: out
+        otlpGrpc: {endpoint: "http://otel-collector:4317"}
+        queuePath: /var/lib/tributary-logs/queue
+    pipelines:
+      - id: pass
+        outputs: [{sink: out}]
+    routes:
+      - {source: pods, pipeline: pass}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: tributary-logs
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: logs}
+  updateStrategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 1}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: logs}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9464"
+        prometheus.io/path: /metrics
+    spec:
+      terminationGracePeriodSeconds: 45
+      tolerations:
+        - {operator: Exists}
+      containers:
+        - name: tributary
+          image: tributary
+          imagePullPolicy: IfNotPresent
+          args: [run, --config=/etc/tributary/logs.yaml, --drain-timeout=30]
+          ports:
+            - {name: metrics, containerPort: 9464}
+          startupProbe: {httpGet: {path: /live, port: metrics}, periodSeconds: 2, failureThreshold: 30}
+          livenessProbe: {httpGet: {path: /live, port: metrics}, periodSeconds: 10}
+          readinessProbe: {httpGet: {path: /ready, port: metrics}, periodSeconds: 5}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 256Mi}
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+          volumeMounts:
+            - {name: config, mountPath: /etc/tributary, readOnly: true}
+            - {name: pods, mountPath: /var/log/pods, readOnly: true}
+            - {name: state, mountPath: /var/lib/tributary-logs}
+      volumes:
+        - name: config
+          configMap: {name: tributary-logs}
+        - name: pods
+          hostPath: {path: /var/log/pods, type: Directory}
+        - name: state
+          hostPath: {path: /var/lib/tributary-logs, type: DirectoryOrCreate}

@@ -1,0 +1,1253 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.config.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/duration.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Node Configuration"
+    version: "1.0"
+    description: "The configuration schema of a node. YAML files and fleet bundles are both this message."
+  }
+};
+
+// NodeConfig is the whole configuration of one node. YAML files and fleet bundles are
+// both this message (YAML is parsed into it), so there is one config schema.
+// Connectors are oneof variants, never free-form maps.
+message NodeConfig {
+  option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_schema) = {
+    json_schema: {
+      title: "NodeConfig"
+      description: "Whole configuration of one node."
+      required: ["capabilities"]
+    }
+    example: "{\"capabilities\":[\"CAPABILITY_DATA\"],\"sources\":[{\"id\":\"in\",\"otlpGrpc\":{\"listen\":\"127.0.0.1:4317\"}}],\"sinks\":[{\"id\":\"out\",\"file\":{\"path\":\"/var/lib/tributary/out.ndjson\"}}],\"pipelines\":[{\"id\":\"main\",\"sink\":\"out\"}],\"routes\":[{\"source\":\"in\",\"pipeline\":\"main\"}]}"
+  };
+
+  // capabilities chooses what this node does. Parsed once in the composition root.
+  repeated Capability capabilities = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 3
+    unique: true
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
+  // sources receive data.
+  repeated Source sources = 2 [(buf.validate.field).repeated.max_items = 1000];
+  // sinks send data out.
+  repeated Sink sinks = 3 [(buf.validate.field).repeated.max_items = 1000];
+  // pipelines are ordered transform chains ending at a sink.
+  repeated Pipeline pipelines = 4 [(buf.validate.field).repeated.max_items = 1000];
+  // routes pick a pipeline for each event by source and optional filter.
+  repeated Route routes = 5 [(buf.validate.field).repeated.max_items = 10000];
+  // telemetry configures the node's own metrics endpoint.
+  Telemetry telemetry = 7;
+  // cluster makes this node reachable by, and able to reach, other nodes as actors. Required by
+  // actor sources and sinks.
+  Cluster cluster = 8;
+  // control tunes the control plane this node runs (leader replica); ignored elsewhere.
+  ControlSettings control = 9;
+  // field 6 was a node-wide batching setting that nothing used; batching is per sink.
+  reserved 6;
+  reserved "batching";
+}
+
+// ControlSettings tunes how a control-plane replica paces the nodes that heartbeat to it.
+// Heartbeats are the fleet's steady load: the interval is the main lever, and the replica
+// lengthens it by itself when it is busy (backpressure) up to `max_heartbeat_interval`.
+message ControlSettings {
+  // heartbeat_interval is how often an idle fleet's nodes heartbeat (default 10 s; 1 s to 5 min).
+  // Nodes add jitter, so a fleet does not call in step.
+  google.protobuf.Duration heartbeat_interval = 1 [(buf.validate.field).duration = {
+    gte: {seconds: 1}
+    lte: {seconds: 300}
+  }];
+  // max_heartbeat_interval is the longest interval the replica tells nodes under load (default
+  // 2 min; at least the heartbeat interval, at most 1 h).
+  google.protobuf.Duration max_heartbeat_interval = 2 [(buf.validate.field).duration = {
+    gte: {seconds: 1}
+    lte: {seconds: 3600}
+  }];
+  // shed_utilization is how busy the replica may be (busy time over wall time, averaged over
+  // 10 s; 1.0 is one fully busy core) before it stops deciding heartbeats and answers THROTTLED
+  // with a retry hint (default 1.5). Below it, load only stretches the interval.
+  double shed_utilization = 3 [
+    (buf.validate.field).double = {
+      gte: 0.0001
+      lte: 100
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// ConfigComponents is the part of a node config a config fragment contributes: components only. The node
+// config a node runs is the composition of the components of every config fragment that applies to it, plus
+// node-level settings from the control plane. Fragments compose by union; two fragments that
+// define the same component id are a conflict (an error), never an override.
+message ConfigComponents {
+  // sources receive data.
+  repeated Source sources = 1 [(buf.validate.field).repeated.max_items = 1000];
+  // sinks send data out.
+  repeated Sink sinks = 2 [(buf.validate.field).repeated.max_items = 1000];
+  // pipelines are ordered transform chains ending at a sink.
+  repeated Pipeline pipelines = 3 [(buf.validate.field).repeated.max_items = 1000];
+  // routes pick a pipeline for each event by source and optional filter.
+  repeated Route routes = 4 [(buf.validate.field).repeated.max_items = 10000];
+}
+
+// Capability is a role a node can have. One binary supports all of them.
+enum Capability {
+  // CAPABILITY_UNSPECIFIED is invalid.
+  CAPABILITY_UNSPECIFIED = 0;
+  // CAPABILITY_DATA runs sources, pipelines and sinks.
+  CAPABILITY_DATA = 1;
+  // CAPABILITY_CONTROL runs the control plane (groups, config versions, API).
+  CAPABILITY_CONTROL = 2;
+  // CAPABILITY_RELAY accepts thin edge nodes and fans their traffic in.
+  CAPABILITY_RELAY = 3;
+}
+
+// Batching is the flush rule: whichever limit is reached first closes the batch.
+message Batching {
+  // max_events is the event count limit (default 256).
+  uint32 max_events = 1 [
+    (buf.validate.field).uint32 = {
+      gte: 1
+      lte: 100000
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // max_bytes is the encoded size limit (default 1 MiB).
+  uint32 max_bytes = 2 [
+    (buf.validate.field).uint32 = {
+      gte: 1
+      lte: 67108864
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // max_delay is the longest an event waits in an open batch (default 100 ms).
+  google.protobuf.Duration max_delay = 3 [(buf.validate.field).duration = {
+    gt: {}
+    lte: {seconds: 60}
+  }];
+}
+
+// Telemetry configures the node's self-metrics: a Prometheus scrape endpoint and OTLP push. Both expose
+// the same series. Read at process start (the metrics recorder is process-wide); a reload does not change it.
+message Telemetry {
+  // metrics_listen is the address of the /metrics endpoint, for example 127.0.0.1:9464.
+  string metrics_listen = 1 [(buf.validate.field).string.max_len = 255];
+  // otlp_endpoint is an OTLP/gRPC receiver to push metrics to, for example http://127.0.0.1:4317. Empty disables push.
+  string otlp_endpoint = 2 [(buf.validate.field).string.pattern = "^(https?://.+)?$"];
+  // otlp_interval is the push period (default 10s).
+  google.protobuf.Duration otlp_interval = 3 [(buf.validate.field).duration = {
+    gt: {seconds: 0}
+  }];
+}
+
+// Cluster lists the peers this node may send to as actors. Actors are the only inter-node IPC: a sink
+// sends EventBatches to an actor on a peer, a source receives them. Node identity, listen address, keys
+// and storage are node-local and come from the platform release file, never from fleet config.
+message Cluster {
+  // node id and listen address moved to the platform release file.
+  reserved 1, 2;
+  reserved "node_id", "listen";
+  // peers are the nodes this node may send to.
+  repeated Peer peers = 3 [(buf.validate.field).repeated.max_items = 1000];
+}
+
+// Peer is another node, by id and address.
+message Peer {
+  // node_id is the peer's own node id (`node.id` in its release file).
+  string node_id = 1 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9_-]{0,62}$"];
+  // address is where the peer listens, for example http://10.0.0.5:9000.
+  string address = 2 [(buf.validate.field).string.pattern = "^https?://.+$"];
+}
+
+// Source receives data and emits EventBatches.
+message Source {
+  // id is unique within the config.
+  string id = 1 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9_-]{0,62}$"];
+  // kind is the connector.
+  oneof kind {
+    // otlp_grpc receives OTLP logs over gRPC.
+    OtlpGrpcSource otlp_grpc = 10;
+    // actor receives EventBatches sent by a peer's actor sink, as an actor named after the source id.
+    ActorSource actor = 11;
+    // http receives JSON events over HTTP (POST /v1/events).
+    HttpSource http = 12;
+    // syslog receives RFC 5424 and RFC 3164 messages over TCP or UDP.
+    SyslogSource syslog = 13;
+    // file_tail follows log files and delivers each new line as an event.
+    FileTailSource file_tail = 14;
+    // tcp receives a byte stream and cuts it into events with an event breaker.
+    TcpSource tcp = 15;
+    // udp receives datagrams and cuts each into events with an event breaker.
+    UdpSource udp = 16;
+    // prometheus_scrape pulls metrics from Prometheus exposition endpoints on a schedule.
+    PrometheusScrapeSource prometheus_scrape = 17;
+    // statsd receives StatsD and DogStatsD metrics over UDP.
+    StatsdSource statsd = 18;
+    // prometheus_remote_write receives Prometheus remote-write pushes.
+    PrometheusRemoteWriteSource prometheus_remote_write = 19;
+    // host_metrics reports this host's CPU, memory, file system and network metrics.
+    HostMetricsSource host_metrics = 20;
+    // kubernetes_logs follows the logs of the pods that run on this node.
+    KubernetesLogsSource kubernetes_logs = 21;
+    // kubernetes_events reports the cluster's events (warnings, evictions, scheduling failures).
+    KubernetesEventsSource kubernetes_events = 22;
+    // kubernetes_metrics reports node and pod CPU and memory from the kubelet.
+    KubernetesMetricsSource kubernetes_metrics = 23;
+    // object_store replays or collects objects from an object store prefix.
+    ObjectStoreSource object_store = 24;
+  }
+}
+
+// SyslogSource receives syslog messages (RFC 5424, falling back to RFC 3164) on one socket. Over
+// TCP a message ends at a newline, or is prefixed by its length (RFC 6587 octet counting); over
+// UDP each datagram is one message. Use two sources for both transports.
+message SyslogSource {
+  // Transport is the socket type.
+  enum Transport {
+    // TRANSPORT_UNSPECIFIED is treated as TCP.
+    TRANSPORT_UNSPECIFIED = 0;
+    // TRANSPORT_TCP listens for TCP connections.
+    TRANSPORT_TCP = 1;
+    // TRANSPORT_UDP listens for datagrams.
+    TRANSPORT_UDP = 2;
+  }
+  // listen is the bind address, for example 0.0.0.0:514.
+  string listen = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 255
+  }];
+  // transport selects TCP (default) or UDP.
+  Transport transport = 2 [(buf.validate.field).enum.defined_only = true];
+  // max_message_bytes limits one message (default 64 KiB); a longer TCP message ends the
+  // connection and a longer datagram is truncated by the socket.
+  uint32 max_message_bytes = 3 [
+    (buf.validate.field).uint32 = {
+      gte: 64
+      lte: 1048576
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// FileTailSource follows the files matching `include` and delivers each complete line as an event
+// (body = the line; attribute `log.file.path`). Its read position is checkpointed in `state_dir`
+// only past events that are final downstream (written, or durable in a sink queue), so a crash
+// or restart re-reads at most the events that were not, never skips one. A file is tracked by
+// device and inode: a rename (log rotation) is followed to its end, a truncation restarts the
+// file at its beginning and is counted.
+message FileTailSource {
+  // StartPosition says where to begin a file seen for the first time at node start.
+  enum StartPosition {
+    // START_POSITION_UNSPECIFIED is treated as BEGINNING.
+    START_POSITION_UNSPECIFIED = 0;
+    // START_POSITION_BEGINNING reads existing content.
+    START_POSITION_BEGINNING = 1;
+    // START_POSITION_END skips existing content and delivers only what is appended.
+    START_POSITION_END = 2;
+  }
+  // include is the list of glob patterns of files to follow, for example /var/log/app/*.log.
+  repeated string include = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 64
+    items: {
+      string: {
+        min_len: 1
+        max_len: 4096
+      }
+    }
+  }];
+  // state_dir holds the checkpoint file of this source (created when missing).
+  string state_dir = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 4096
+  }];
+  // start applies to files with no checkpoint that exist when the node starts; a file that
+  // appears later is read from its beginning.
+  StartPosition start = 3 [(buf.validate.field).enum.defined_only = true];
+  // breaker cuts the file's bytes into events (default: one event per line).
+  EventBreaker breaker = 6;
+  // poll_interval is how often files are checked for new data (default 250 ms).
+  google.protobuf.Duration poll_interval = 5;
+  reserved 4;
+  reserved "max_line_bytes";
+}
+
+// TcpSource accepts connections and cuts each connection's byte stream into events. A full
+// pipeline stops reading the connection, so the sender's TCP window fills (backpressure). A
+// record that is still open when the connection closes is delivered. Use the json format for
+// newline-delimited JSON.
+message TcpSource {
+  // listen is the bind address, for example 0.0.0.0:5140.
+  string listen = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 255
+  }];
+  // breaker cuts the stream into events (default: one event per line).
+  EventBreaker breaker = 2;
+}
+
+// UdpSource receives datagrams; each datagram is cut into events on its own, so a record never
+// spans two datagrams. UDP cannot push back: a datagram refused by a full pipeline is counted as
+// dropped with reason overflow.
+message UdpSource {
+  // listen is the bind address, for example 0.0.0.0:5140.
+  string listen = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 255
+  }];
+  // breaker cuts each datagram into events (default: one event per line).
+  EventBreaker breaker = 2;
+}
+
+// StatsdSource receives StatsD datagrams (`name:value|type[|@rate][|#tag:value,...]`, several
+// lines per datagram allowed) and delivers one metric event per line. Types: `c` counter (value
+// divided by the sample rate), `g` gauge, `ms` and `h` one gauge sample per observation (unit
+// `ms` for timers). Tags become attributes (a bare tag has the value `true`). A line of another
+// type, or one that does not parse, is counted as dropped with reason invalid. UDP cannot push
+// back: a datagram refused by a full pipeline is counted as dropped with reason overflow.
+message StatsdSource {
+  // listen is the UDP bind address, for example 0.0.0.0:8125.
+  string listen = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 255
+  }];
+  // max_packet_bytes limits one datagram (default 8 KiB); a longer datagram is cut by the socket.
+  uint32 max_packet_bytes = 2 [
+    (buf.validate.field).uint32 = {
+      gte: 64
+      lte: 65507
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// KubernetesApi is how a source reaches the Kubernetes API server. The defaults are what a pod
+// has: the in-cluster address and its service account token and CA certificate. The token file
+// is read on every request, because the kubelet rotates it.
+message KubernetesApi {
+  // url is the API server (default https://kubernetes.default.svc).
+  string url = 1 [
+    (buf.validate.field).string.max_len = 2048,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // token_file holds the bearer token (default /var/run/secrets/kubernetes.io/serviceaccount/token).
+  string token_file = 2 [
+    (buf.validate.field).string.max_len = 1024,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // ca_file is the PEM certificate that signed the API server's certificate (default
+  // /var/run/secrets/kubernetes.io/serviceaccount/ca.crt).
+  string ca_file = 3 [
+    (buf.validate.field).string.max_len = 1024,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// KubernetesEventsSource lists the cluster's events every `interval` and delivers each new or
+// updated one as a log event: the message is the body, `Warning` is severity 13 (WARN) and
+// `Normal` 9 (INFO), the event's last time is the event time, and attributes say what happened to
+// what (`k8s.event.reason`, `k8s.event.name`, `k8s.namespace.name`, `k8s.object.kind`,
+// `k8s.object.name`, `k8s.event.count`). The first list only records what already exists, so a
+// restart does not repeat the last hour; an event that happens while the collector is down is
+// lost (events expire after an hour in the cluster). Run one replica: two would deliver every
+// event twice. Needs RBAC `list` on `events` (cluster-wide, or per namespace in `namespaces`).
+message KubernetesEventsSource {
+  // api is how to reach the API server.
+  KubernetesApi api = 1;
+  // namespaces limits the events to these namespaces (default: all, which needs a ClusterRole).
+  repeated string namespaces = 2 [(buf.validate.field).repeated = {
+    max_items: 256
+    items: {
+      string: {
+        min_len: 1
+        max_len: 253
+      }
+    }
+  }];
+  // interval is the time between lists (default 10 s).
+  google.protobuf.Duration interval = 3 [(buf.validate.field).duration = {
+    gte: {seconds: 1}
+    lte: {seconds: 3600}
+  }];
+}
+
+// ObjectStoreSource lists `url` (a prefix in S3, GCS, Azure or a local directory) every
+// `interval` and delivers the events of each object it has not delivered yet, oldest key first.
+// The format follows the extension: `.parquet` is the archive the object-store sink writes (an
+// exact round trip: time, severity, body, attributes, resource, trace and span ids), and
+// `.ndjson`, `.jsonl`, `.json` or `.log`, optionally followed by `.gz`, are JSON lines mapped like
+// the HTTP source (a line that is not JSON counts as `dropped{reason="invalid"}`). Any other
+// object is skipped and counted. Delivered objects are remembered in `state_dir` (name and
+// version), and an object is marked only after its events are final downstream, so a crash
+// re-reads at most the object in flight (at-least-once). The remembered set is pruned to the
+// current listing, so it is as large as the prefix. An object larger than `max_object_bytes` (after
+// decompression) is skipped and counted; a failed read is retried on the next poll.
+message ObjectStoreSource {
+  // url is the prefix to read, for example s3://bucket/logs or file:///var/archive.
+  string url = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 2048
+  }];
+  // options are the store's settings (region, endpoint, credentials), as in the object-store sink.
+  map<string, string> options = 2 [(buf.validate.field).map = {
+    max_pairs: 64
+    keys: {
+      string: {
+        min_len: 1
+        max_len: 128
+      }
+    }
+    values: {
+      string: {max_len: 1024}
+    }
+  }];
+  // interval is the time between listings (default 30 s).
+  google.protobuf.Duration interval = 3 [(buf.validate.field).duration = {
+    gte: {seconds: 1}
+    lte: {seconds: 86400}
+  }];
+  // state_dir holds the set of delivered objects.
+  string state_dir = 4 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 4096
+  }];
+  // max_object_bytes limits one object, after decompression (default 256 MiB).
+  uint64 max_object_bytes = 5 [
+    (buf.validate.field).uint64 = {
+      gte: 1024
+      lte: 4294967296
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // max_objects_per_poll limits the objects delivered per listing (default 100), so one poll
+  // stays short and a huge backlog is worked through over several polls.
+  uint32 max_objects_per_poll = 6 [
+    (buf.validate.field).uint32 = {
+      gte: 1
+      lte: 100000
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// KubernetesMetricsSource reads the kubelet's summary of its node through the API server's node
+// proxy (`/api/v1/nodes/<node>/proxy/stats/summary`) every `interval` and delivers gauges named
+// after the OpenTelemetry Kubernetes conventions: `k8s.node.cpu.usage` and `k8s.pod.cpu.usage`
+// (CPUs in use), `k8s.node.memory.working_set` and `k8s.pod.memory.working_set` (bytes), with
+// `k8s.node.name` and, for pods, `k8s.namespace.name`, `k8s.pod.name` and `k8s.pod.uid`. Run it
+// as a DaemonSet: the node name comes from the environment variable `node_name_env`. Needs RBAC
+// `get` on `nodes/proxy`.
+message KubernetesMetricsSource {
+  // api is how to reach the API server.
+  KubernetesApi api = 1;
+  // node_name_env is the environment variable that holds this node's name (default NODE_NAME;
+  // set it from the downward API `spec.nodeName`).
+  string node_name_env = 2 [
+    (buf.validate.field).string.max_len = 255,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // interval is the time between reads (default 30 s).
+  google.protobuf.Duration interval = 3 [(buf.validate.field).duration = {
+    gte: {seconds: 1}
+    lte: {seconds: 3600}
+  }];
+}
+
+// KubernetesLogsSource follows the container logs the kubelet writes under `/var/log/pods` (mount
+// it read-only into the collector pod). Each file is read as a file tail source with the CRI
+// breaker, so partial lines are joined and the line time is the event time, and each event
+// carries what the path says: `k8s.namespace.name`, `k8s.pod.name`, `k8s.pod.uid`,
+// `k8s.container.name`, `k8s.container.restart_count` (OpenTelemetry names), plus `log.iostream`
+// and `log.file.path`. Pod labels and annotations are not added (no API access is needed). The
+// read position is checkpointed like a file tail's, so a restart neither skips nor, beyond the
+// events that were not final, repeats lines.
+message KubernetesLogsSource {
+  // path is the directory of the pod logs (default /var/log/pods).
+  string path = 1 [
+    (buf.validate.field).string.max_len = 1024,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // state_dir holds the checkpoint; it must survive restarts (a hostPath in a DaemonSet).
+  string state_dir = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 1024
+  }];
+  // start says where to begin a file first seen at start (default beginning).
+  FileTailSource.StartPosition start = 3 [(buf.validate.field).enum.defined_only = true];
+  // namespaces limits the logs to these namespaces (default: all).
+  repeated string namespaces = 4 [(buf.validate.field).repeated = {
+    max_items: 256
+    items: {
+      string: {
+        min_len: 1
+        max_len: 253
+      }
+    }
+  }];
+  // poll_interval is how often the directory is rescanned (default 250 ms).
+  google.protobuf.Duration poll_interval = 5;
+}
+
+// HostMetricsSource reports the host's own metrics every `interval`, as metric events named after
+// the OpenTelemetry system semantic conventions: `system.cpu.utilization` (ratio 0 to 1),
+// `system.cpu.load_average.1m|5m|15m`, `system.memory.usage` (bytes, attribute
+// `system.memory.state` = used or free) and `system.memory.utilization`,
+// `system.filesystem.usage` (bytes, `system.filesystem.state`, `system.filesystem.mountpoint`,
+// `system.device`) and `system.filesystem.utilization`, and `system.network.io` (cumulative bytes,
+// `network.io.direction` = receive or transmit, `system.device`). Every event carries
+// `host.name` and the configured labels. Metric events can only go to sinks that carry metrics.
+message HostMetricsSource {
+  // Collector is a group of metrics.
+  enum Collector {
+    // COLLECTOR_UNSPECIFIED is invalid.
+    COLLECTOR_UNSPECIFIED = 0;
+    // COLLECTOR_CPU is CPU utilization and the load averages.
+    COLLECTOR_CPU = 1;
+    // COLLECTOR_MEMORY is memory usage and utilization.
+    COLLECTOR_MEMORY = 2;
+    // COLLECTOR_FILESYSTEM is usage and utilization of each mounted disk.
+    COLLECTOR_FILESYSTEM = 3;
+    // COLLECTOR_NETWORK is bytes received and transmitted by each interface.
+    COLLECTOR_NETWORK = 4;
+  }
+  // interval is the time between reports (default 15 s).
+  google.protobuf.Duration interval = 1 [(buf.validate.field).duration = {
+    gte: {seconds: 1}
+    lte: {seconds: 3600}
+  }];
+  // collectors selects the groups to report (default: all).
+  repeated Collector collectors = 2 [(buf.validate.field).repeated = {
+    max_items: 4
+    unique: true
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
+  // labels are added to every event as attributes.
+  map<string, string> labels = 3 [(buf.validate.field).map = {
+    max_pairs: 64
+    keys: {
+      string: {
+        min_len: 1
+        max_len: 128
+      }
+    }
+    values: {
+      string: {max_len: 1024}
+    }
+  }];
+}
+
+// PrometheusRemoteWriteSource accepts Prometheus remote-write 1.0 pushes (`POST /api/v1/write`,
+// Snappy-compressed protobuf, as sent by Prometheus, Grafana Agent and OpenTelemetry collectors)
+// and delivers one metric event per sample: the `__name__` label is the metric name, the other
+// labels are attributes, the sample time is the event time. The kind comes from the name
+// (`_total`, `_count`, `_sum` and `_bucket` are counters, everything else a gauge) because the
+// request carries no types. Stale markers and NaN samples are counted as dropped (filtered).
+// Replies: 204 accepted, 400 undecodable, 413 too large, 429 with Retry-After when the pipeline
+// is full (Prometheus retries), 503 while the node shuts down.
+message PrometheusRemoteWriteSource {
+  // listen is the bind address, for example 0.0.0.0:9201.
+  string listen = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 255
+  }];
+  // max_body_bytes limits one request, compressed and decompressed (default 16 MiB).
+  uint32 max_body_bytes = 2 [
+    (buf.validate.field).uint32 = {
+      gte: 1024
+      lte: 268435456
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// PrometheusScrapeSource fetches each target's metrics (Prometheus text exposition format) every
+// `interval` and delivers one metric event per sample: name, kind (counter or gauge, from the
+// `# TYPE` line; untyped samples are gauges), value, timestamp (the sample's own or the scrape
+// time) and the sample's labels as attributes. Histograms and summaries arrive as their series
+// (`_bucket` with `le`, `_sum`, `_count`). Each scrape adds the attribute `server.address` (the
+// target's host:port) and the labels in `labels`. A failed scrape is counted and retried at the
+// next interval; targets are scraped one after another so one slow target delays only the next
+// round. Metric events can only go to sinks that carry metrics (see the sink list).
+message PrometheusScrapeSource {
+  // targets are the URLs to scrape, for example http://app:9100/metrics.
+  repeated string targets = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 1024
+    items: {
+      string: {
+        min_len: 1
+        max_len: 2048
+      }
+    }
+  }];
+  // interval is the time between scrapes (default 15 s).
+  google.protobuf.Duration interval = 2 [(buf.validate.field).duration = {
+    gte: {seconds: 1}
+    lte: {seconds: 3600}
+  }];
+  // timeout bounds one fetch (default 10 s, never above the interval).
+  google.protobuf.Duration timeout = 3 [(buf.validate.field).duration = {
+    gte: {nanos: 100000000}
+    lte: {seconds: 600}
+  }];
+  // max_body_bytes limits one response (default 16 MiB); a larger one fails the scrape.
+  uint32 max_body_bytes = 4 [
+    (buf.validate.field).uint32 = {
+      gte: 1024
+      lte: 268435456
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // labels are added to every sample of this source (for example the environment).
+  map<string, string> labels = 5 [(buf.validate.field).map = {
+    max_pairs: 64
+    keys: {
+      string: {
+        min_len: 1
+        max_len: 256
+      }
+    }
+  }];
+}
+
+// EventBreaker turns raw bytes into events in two independent steps: framing finds where one
+// record ends and the next begins, the format turns a record into the event body. Bytes that do
+// not yet end a record are kept for the next read; nothing is skipped or dropped silently.
+message EventBreaker {
+  // framing finds record boundaries (default: lines).
+  oneof framing {
+    // lines: a record ends at a newline (a carriage return before it is dropped); empty lines
+    // carry nothing and are skipped.
+    LineFraming lines = 10;
+    // multiline: a record starts at every line that matches `start_pattern` and runs to the line
+    // before the next such line (stack traces, wrapped messages).
+    MultilineFraming multiline = 11;
+    // json_array: the bytes are JSON arrays of values; each element is one record.
+    JsonArrayFraming json_array = 12;
+    // cri: the lines are in the container runtime log format (`<time> <stream> <P|F> <text>`):
+    // partial lines (P) are joined with the following ones up to the full line (F), the line time
+    // becomes the event time, and `log.iostream` (stdout or stderr) is added as attribute.
+    CriFraming cri = 13;
+  }
+  // format turns a record into the event body (default: raw).
+  oneof format {
+    // raw: the body is the record text.
+    RawFormat raw = 20;
+    // json: the record is a JSON value and becomes the body as structured data; a record that is
+    // not valid JSON is delivered as text with attribute `breaker.parse_error` = true.
+    JsonFormat json = 21;
+    // csv: the record is one CSV row whose fields become a map keyed by `columns`.
+    CsvFormat csv = 22;
+  }
+  // max_event_bytes bounds one record (default 64 KiB). A longer record is delivered in pieces of
+  // at most that size, so memory stays bounded whatever the input holds.
+  uint32 max_event_bytes = 2 [
+    (buf.validate.field).uint32 = {
+      gte: 64
+      lte: 16777216
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// CriFraming reads the container runtime (CRI) log format written for every container of a pod.
+// A line that does not have the format is delivered as it is with `breaker.parse_error` = true.
+message CriFraming {}
+
+// LineFraming is newline framing.
+message LineFraming {}
+
+// MultilineFraming starts a record at each line matching a pattern.
+message MultilineFraming {
+  // start_pattern is a regular expression (RE2 syntax, no backtracking) matched against each
+  // line; a match starts a new record. Lines before the first match form a record of their own.
+  string start_pattern = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 4096
+  }];
+  // flush_after is how long a source waits without new data before delivering the open record
+  // (default 1 s); a line that arrives later starts another record.
+  google.protobuf.Duration flush_after = 2;
+}
+
+// JsonArrayFraming splits JSON arrays into their elements.
+message JsonArrayFraming {}
+
+// RawFormat keeps the record text as the body.
+message RawFormat {}
+
+// JsonFormat parses the record as JSON.
+message JsonFormat {}
+
+// CsvFormat parses the record as a CSV row.
+message CsvFormat {
+  // columns name the fields in order; a row with more fields keeps the extra ones under
+  // `_<index>`, a row with fewer leaves the missing ones out.
+  repeated string columns = 1 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 1024
+    items: {
+      string: {
+        min_len: 1
+        max_len: 256
+      }
+    }
+  }];
+  // delimiter is one ASCII character (default ",").
+  string delimiter = 2 [(buf.validate.field).string.max_len = 1];
+}
+
+// HttpSource also receives OTLP/HTTP logs: `POST /v1/logs` with a protobuf body (gzip allowed).
+// It receives JSON events pushed over HTTP: `POST /v1/events` with a JSON object, a JSON
+// array of objects, or newline-delimited JSON (`application/x-ndjson`). Replies 202 when every
+// event was accepted, 429 with Retry-After when the pipeline is full, 503 when the node is
+// shutting down.
+message HttpSource {
+  // listen is the bind address, for example 127.0.0.1:8088.
+  string listen = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 255
+  }];
+  // max_body_bytes limits one request body (default 1 MiB).
+  uint32 max_body_bytes = 2 [
+    (buf.validate.field).uint32 = {
+      gte: 1
+      lte: 67108864
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// OtlpGrpcSource receives OTLP logs over gRPC.
+message OtlpGrpcSource {
+  // listen is the bind address, for example 127.0.0.1:4317.
+  string listen = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 255
+  }];
+}
+
+// Sink delivers EventBatches.
+message Sink {
+  // id is unique within the config.
+  string id = 1 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9_-]{0,62}$"];
+  // retry controls redelivery of a failed batch (defaults apply when unset).
+  RetryPolicy retry = 20;
+  // dead_letter_path receives batches that could not be delivered, as NDJSON with the reason.
+  // Empty means undeliverable batches are counted as dropped (sink_failed).
+  string dead_letter_path = 21 [(buf.validate.field).string.max_len = 4096];
+  // queue_path makes the sink's queue durable: batches are written to a SQLite file here before
+  // they are acknowledged downstream and survive a crash or restart (at-least-once delivery).
+  // Empty means an in-memory queue, lost on exit.
+  string queue_path = 22 [(buf.validate.field).string.max_len = 4096];
+  // max_queued_batches bounds a durable queue; when full, the sink stops accepting and pressure
+  // propagates to the source (default 10000). Ignored for in-memory queues, which are bounded by
+  // the node's in-flight window.
+  uint32 max_queued_batches = 23 [(buf.validate.field).uint32.lte = 1000000];
+  // circuit_breaker stops calling a failing destination for a while instead of timing out on
+  // every batch; the queue keeps the batches. Unset means the defaults below.
+  CircuitBreaker circuit_breaker = 24;
+  // batching merges small batches into larger writes before this sink (same source and resource
+  // only), which object stores and databases need. Unset means batches pass through as they are.
+  // Open batches are flushed at shutdown and reload, so a long max_delay delays a drain at most
+  // that long. These events are not durable until flushed into the queue.
+  Batching batching = 25;
+  // kind is the connector.
+  oneof kind {
+    // file writes newline-delimited JSON.
+    FileSink file = 10;
+    // otlp_grpc sends OTLP logs to another receiver.
+    OtlpGrpcSink otlp_grpc = 11;
+    // object_store writes Parquet files to an object store (S3, GCS, Azure, or a local path).
+    ObjectStoreSink object_store = 12;
+    // actor sends EventBatches to an actor source on a peer.
+    ActorSink actor = 13;
+    // http posts batches to an HTTP endpoint in one of several wire formats.
+    HttpSink http = 14;
+    // syslog forwards log events as RFC 5424 messages.
+    SyslogSink syslog = 15;
+  }
+}
+
+// RetryPolicy is exponential backoff with full jitter: attempt n waits a random time in
+// [0, min(max_backoff, initial_backoff * 2^n)]. Only transient failures are retried.
+message RetryPolicy {
+  // initial_backoff is the base delay (default 100 ms).
+  google.protobuf.Duration initial_backoff = 1 [(buf.validate.field).duration = {
+    gt: {}
+    lte: {seconds: 60}
+  }];
+  // max_backoff caps the delay (default 30 s).
+  google.protobuf.Duration max_backoff = 2 [(buf.validate.field).duration = {
+    gt: {}
+    lte: {seconds: 3600}
+  }];
+  // max_attempts is the total number of tries, including the first (default 5).
+  uint32 max_attempts = 3 [
+    (buf.validate.field).uint32 = {
+      gte: 1
+      lte: 100
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// CircuitBreaker opens after consecutive failures, rejects calls while open, then lets probe
+// calls through; enough successes close it. Rejected calls are not delivery attempts.
+message CircuitBreaker {
+  // failure_threshold is the number of consecutive failures that opens the circuit (default 5).
+  uint32 failure_threshold = 1 [
+    (buf.validate.field).uint32 = {
+      gte: 1
+      lte: 1000
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // open_for is how long the circuit stays open before a probe (default 10 s; whole seconds).
+  google.protobuf.Duration open_for = 2 [(buf.validate.field).duration = {
+    gte: {seconds: 1}
+    lte: {seconds: 3600}
+  }];
+}
+
+// HttpSink posts each batch as one HTTP request to `url`. `format` chooses the body, which is what
+// differs between destinations; the sink never guesses it from the URL.
+//
+// - NDJSON, JSON_ARRAY: the events as Tributary writes them to files (logs and metrics).
+// - SPLUNK_HEC: Splunk HTTP Event Collector `/services/collector/event` (logs). Put the token in
+//   `headers` as `Authorization: Splunk <token>`.
+// - ELASTIC_BULK: the Elasticsearch/OpenSearch `_bulk` API (logs), into `index`. Document ids are
+//   `<batch id>-<position>`, so a redelivered batch overwrites itself instead of duplicating.
+// - LOKI_PUSH: Loki `/loki/api/v1/push` (logs). Stream labels are `source` plus `labels`; the
+//   line is the body (text as is, anything else as JSON).
+// - OTLP_HTTP: OTLP over HTTP with a protobuf body, `/v1/logs` (logs).
+// - PROMETHEUS_REMOTE_WRITE: remote-write 1.0, Snappy-compressed protobuf (metrics). Dots in
+//   names and label names become underscores.
+//
+// A response of 2xx is delivery; 408, 429 and 5xx (and connection failures) are retried with the
+// sink's retry policy; any other 4xx is permanent and dead-lettered. A format that carries logs
+// only refuses a batch with metric events (and remote write refuses logs), permanently.
+message HttpSink {
+  // Format is the body format.
+  enum Format {
+    // FORMAT_UNSPECIFIED is invalid.
+    FORMAT_UNSPECIFIED = 0;
+    // FORMAT_NDJSON is one JSON event per line.
+    FORMAT_NDJSON = 1;
+    // FORMAT_JSON_ARRAY is a JSON array of events.
+    FORMAT_JSON_ARRAY = 2;
+    // FORMAT_SPLUNK_HEC is the Splunk HTTP Event Collector format.
+    FORMAT_SPLUNK_HEC = 3;
+    // FORMAT_ELASTIC_BULK is the Elasticsearch bulk API format.
+    FORMAT_ELASTIC_BULK = 4;
+    // FORMAT_LOKI_PUSH is the Loki push API format.
+    FORMAT_LOKI_PUSH = 5;
+    // FORMAT_OTLP_HTTP is OTLP logs over HTTP with a protobuf body.
+    FORMAT_OTLP_HTTP = 6;
+    // FORMAT_PROMETHEUS_REMOTE_WRITE is Prometheus remote write 1.0.
+    FORMAT_PROMETHEUS_REMOTE_WRITE = 7;
+  }
+  // Compression is the content encoding of the request body.
+  enum Compression {
+    // COMPRESSION_UNSPECIFIED is treated as none (remote write is always Snappy).
+    COMPRESSION_UNSPECIFIED = 0;
+    // COMPRESSION_NONE sends the body as is.
+    COMPRESSION_NONE = 1;
+    // COMPRESSION_GZIP sends `Content-Encoding: gzip`.
+    COMPRESSION_GZIP = 2;
+  }
+  // url is the full endpoint, for example https://splunk:8088/services/collector/event.
+  string url = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 2048
+  }];
+  // format is the body format.
+  Format format = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // headers are added to every request (authorization, tenant ids). They are part of the config
+  // file: deliver the file as a secret when it holds a token.
+  map<string, string> headers = 3 [(buf.validate.field).map = {
+    max_pairs: 32
+    keys: {
+      string: {
+        min_len: 1
+        max_len: 128
+      }
+    }
+    values: {
+      string: {max_len: 4096}
+    }
+  }];
+  // timeout is the time allowed for one request (default 10 s).
+  google.protobuf.Duration timeout = 4 [(buf.validate.field).duration = {
+    gte: {seconds: 1}
+    lte: {seconds: 300}
+  }];
+  // compression is the body encoding (default none).
+  Compression compression = 5 [(buf.validate.field).enum.defined_only = true];
+  // index is the Elasticsearch index (required for FORMAT_ELASTIC_BULK).
+  string index = 6 [(buf.validate.field).string.max_len = 255];
+  // labels are the Loki stream labels added to `source` (FORMAT_LOKI_PUSH).
+  map<string, string> labels = 7 [(buf.validate.field).map = {
+    max_pairs: 32
+    keys: {
+      string: {
+        min_len: 1
+        max_len: 128
+      }
+    }
+    values: {
+      string: {max_len: 1024}
+    }
+  }];
+}
+
+// SyslogSink sends each log event as one RFC 5424 message: PRI from `facility` and the event
+// severity, the event time, `host.name` (or "-"), `app_name`, the body as the message, and the
+// attributes as structured data. Over TCP the messages are octet-counted (RFC 6587) on a
+// connection that is reopened after a failure; a batch interrupted by a failure is resent whole
+// (at-least-once). Plain TCP and UDP only: put a local forwarder in front for TLS. It carries
+// log events only; a batch with metric events is refused permanently.
+message SyslogSink {
+  // Transport is the socket type.
+  enum Transport {
+    // TRANSPORT_UNSPECIFIED is treated as TCP.
+    TRANSPORT_UNSPECIFIED = 0;
+    // TRANSPORT_TCP keeps one connection and octet-counts each message.
+    TRANSPORT_TCP = 1;
+    // TRANSPORT_UDP sends one datagram per message (no delivery guarantee from the network).
+    TRANSPORT_UDP = 2;
+  }
+  // endpoint is host:port of the receiver.
+  string endpoint = 1 [(buf.validate.field).string = {
+    min_len: 3
+    max_len: 255
+  }];
+  // transport selects TCP (default) or UDP.
+  Transport transport = 2 [(buf.validate.field).enum.defined_only = true];
+  // facility is the syslog facility number (default 1, user-level messages).
+  uint32 facility = 3 [
+    (buf.validate.field).uint32.lte = 23,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // app_name is the APP-NAME field (default "tributary").
+  string app_name = 4 [(buf.validate.field).string.max_len = 48];
+}
+
+// FileSink writes newline-delimited JSON events.
+message FileSink {
+  // path is the output file.
+  string path = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 4096
+  }];
+}
+
+// ObjectStoreSink writes one Parquet object per merged batch (zstd-compressed; columns
+// time_unix_nano, severity_number, severity_text, body, attributes, resource, trace_id, span_id,
+// source; attributes and resource are JSON text so any query engine can read them). The object
+// name is derived from the batch id, so a redelivered batch overwrites itself instead of
+// duplicating. Pair it with `batching` so objects are large.
+message ObjectStoreSink {
+  // url is the destination prefix: s3://bucket/prefix, gs://bucket/prefix, az://container/prefix,
+  // or file:///absolute/path. Objects go under dt=YYYY-MM-DD/hour=HH/ (UTC, write time).
+  string url = 1 [(buf.validate.field).string = {
+    pattern: "^(s3|gs|az|file)://.+"
+    max_len: 2048
+  }];
+  // options are provider settings (for example region, endpoint, allow_http). Credentials come
+  // from the provider's standard chain (instance role, workload identity), never from this file.
+  map<string, string> options = 2 [(buf.validate.field).map = {
+    max_pairs: 32
+    keys: {
+      string: {
+        min_len: 1
+        max_len: 128
+      }
+    }
+    values: {
+      string: {max_len: 1024}
+    }
+  }];
+}
+
+// ActorSource is an actor that accepts EventBatches from peers. It acknowledges a batch only after
+// the node has accepted it, so the sender retries until then (at least once).
+message ActorSource {}
+
+// ActorSink sends EventBatches to an actor source on a peer and waits for its acknowledgement.
+message ActorSink {
+  // peer is a `Cluster.peers` node id.
+  string peer = 1 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9_-]{0,62}$"];
+  // source is the id of the actor source on that peer.
+  string source = 2 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9_-]{0,62}$"];
+  // ack_timeout bounds the wait for the peer's acknowledgement (default 5s).
+  google.protobuf.Duration ack_timeout = 3 [(buf.validate.field).duration = {
+    gt: {}
+    lte: {seconds: 300}
+  }];
+}
+
+// OtlpGrpcSink sends OTLP logs to a receiver.
+message OtlpGrpcSink {
+  // Compression is the gRPC message compression of exports.
+  enum Compression {
+    // COMPRESSION_UNSPECIFIED is treated as none.
+    COMPRESSION_UNSPECIFIED = 0;
+    // COMPRESSION_NONE sends messages as they are.
+    COMPRESSION_NONE = 1;
+    // COMPRESSION_GZIP sends `grpc-encoding: gzip` (the default of standard exporters).
+    COMPRESSION_GZIP = 2;
+    // COMPRESSION_ZSTD sends `grpc-encoding: zstd`.
+    COMPRESSION_ZSTD = 3;
+  }
+  // endpoint is the receiver address, for example http://collector:4317.
+  string endpoint = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 2048
+  }];
+  // compression of the export requests; the receiver of this product accepts gzip and zstd.
+  Compression compression = 2 [(buf.validate.field).enum.defined_only = true];
+}
+
+// Transform changes or filters events.
+message Transform {
+  // kind is the transform.
+  oneof kind {
+    // vrl runs a Vector Remap Language program.
+    VrlTransform vrl = 10;
+    // sample keeps one event in every `rate`.
+    SampleTransform sample = 11;
+    // suppress drops repeats of the same key inside a time window.
+    SuppressTransform suppress = 12;
+    // lookup adds fields from a CSV table to events whose key is in it.
+    LookupTransform lookup = 13;
+    // aggregate rolls events up into one metric per group and time window.
+    AggregateTransform aggregate = 14;
+  }
+}
+
+// AggregateTransform absorbs events and emits metric events: for each group (the values of
+// `group_by`) and each tumbling window, one gauge per function, named `<name>_<function>`
+// (`_count` has unit `1`), carrying the group values as attributes and the window end as its
+// time. Windows are aligned to the wall clock (a 1m window ends on the minute) and flushed by a
+// periodic tick and at shutdown or reload, so a quiet group's last window is not lost. An
+// absorbed event is counted as dropped with reason aggregated; an event for a new group when
+// `max_groups` is reached is counted as dropped with reason overflow. It must be the last
+// transform of its pipeline, and every function but `count` needs `value_field`. Percentiles come from a
+// bounded sketch per group (at most about 2000 buckets, 1% relative error); one is kept only for
+// groups of a transform that asks for a percentile. Metric events
+// reach only sinks that carry metrics.
+message AggregateTransform {
+  // Function is one statistic of the values in a window.
+  enum Function {
+    // FUNCTION_UNSPECIFIED is invalid.
+    FUNCTION_UNSPECIFIED = 0;
+    // FUNCTION_COUNT is the number of events.
+    FUNCTION_COUNT = 1;
+    // FUNCTION_SUM is the sum of the values.
+    FUNCTION_SUM = 2;
+    // FUNCTION_MIN is the smallest value.
+    FUNCTION_MIN = 3;
+    // FUNCTION_MAX is the largest value.
+    FUNCTION_MAX = 4;
+    // FUNCTION_AVG is the mean of the values.
+    FUNCTION_AVG = 5;
+    // FUNCTION_P50 is the median, within 1% relative error.
+    FUNCTION_P50 = 6;
+    // FUNCTION_P95 is the 95th percentile, within 1% relative error.
+    FUNCTION_P95 = 7;
+    // FUNCTION_P99 is the 99th percentile, within 1% relative error.
+    FUNCTION_P99 = 8;
+  }
+  // name is the metric name prefix, for example `http_requests`.
+  string name = 1 [(buf.validate.field).string = {pattern: "^[a-zA-Z_:][a-zA-Z0-9_:]{0,127}$"}];
+  // window is the length of a tumbling window.
+  google.protobuf.Duration window = 2 [(buf.validate.field).duration = {
+    gte: {seconds: 1}
+    lte: {seconds: 3600}
+  }];
+  // group_by are the fields that make a group: `body`, `severity_text` or `attributes.<name>`
+  // (the attribute keeps its name on the metric).
+  repeated string group_by = 3 [(buf.validate.field).repeated = {
+    max_items: 8
+    items: {
+      string: {
+        min_len: 1
+        max_len: 256
+      }
+    }
+  }];
+  // value_field is the numeric field to aggregate: `metric.value`, `body` or
+  // `attributes.<name>`; events where it is absent or not a number add to the count only.
+  string value_field = 4 [(buf.validate.field).string.max_len = 256];
+  // functions are the statistics to emit.
+  repeated Function functions = 5 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 8
+    unique: true
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
+  // max_groups bounds the groups per window (default 10000).
+  uint32 max_groups = 6 [
+    (buf.validate.field).uint32.lte = 1000000,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// SampleTransform keeps one event in every `rate` and drops the rest (counted as dropped with
+// reason filtered). Without `key_field` every rate-th event passes, which is deterministic and
+// needs one counter. With it, the decision depends on the field's value alone, so all events with
+// the same value (for example one user or one trace) are kept or dropped together; an event
+// without the field falls back to the counter.
+message SampleTransform {
+  // rate N keeps 1 in N events; 1 keeps all.
+  uint32 rate = 1 [(buf.validate.field).uint32 = {
+    gte: 1
+    lte: 1000000
+  }];
+  // key_field is `body`, `severity_text` or `attributes.<name>`; empty means no key.
+  string key_field = 2 [(buf.validate.field).string.max_len = 256];
+}
+
+// SuppressTransform passes the first event of each key and drops later ones with the same key
+// until `window` has passed since the one that passed (counted as dropped, reason filtered). Time
+// is the event's own time (observed time, else event time), so the result does not depend on when
+// the node runs; an event with neither time, or without the key field, always passes. The table
+// of keys is bounded by `max_keys`: when it is full, keys older than the window are forgotten
+// first and, if it is still full, all of them; forgotten keys let a repeat through.
+message SuppressTransform {
+  // key_field is `body`, `severity_text` or `attributes.<name>`.
+  string key_field = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 256
+  }];
+  // window is how long repeats are suppressed.
+  google.protobuf.Duration window = 2 [(buf.validate.field).duration = {
+    gt: {}
+    lte: {seconds: 86400}
+  }];
+  // max_keys bounds the table (default 100000).
+  uint32 max_keys = 3 [
+    (buf.validate.field).uint32.lte = 10000000,
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+}
+
+// LookupTransform enriches events from a CSV file (first row = column names). The file is read
+// when a generation is built (start, reload or fleet change), so a changed table takes effect
+// through the normal blue/green swap, and a missing or invalid file refuses the reload. When the
+// event's key equals the `match_column` value of a row, every other column is added as attribute
+// `<output_prefix><column>`; an event whose key is not in the table passes unchanged.
+message LookupTransform {
+  // path is the CSV file on the node.
+  string path = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 4096
+  }];
+  // key_field is `body`, `severity_text` or `attributes.<name>`.
+  string key_field = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 256
+  }];
+  // match_column is the column compared with the key.
+  string match_column = 3 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 256
+  }];
+  // output_prefix is put before each added attribute name (default `lookup.`).
+  string output_prefix = 4 [(buf.validate.field).string.max_len = 64];
+}
+
+// VrlTransform is a VRL program. It is compiled at config load; a program that does
+// not compile rejects the whole config. Assigning `.` modifies the event; `abort` drops it.
+message VrlTransform {
+  // source is the VRL program text.
+  string source = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 65536
+  }];
+}
+
+// Pipeline is an ordered chain of transforms that ends at one or more outputs.
+message Pipeline {
+  // id is unique within the config.
+  string id = 1 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9_-]{0,62}$"];
+  // transforms run in order.
+  repeated Transform transforms = 2 [(buf.validate.field).repeated.max_items = 100];
+  // outputs receive the events the transforms pass. An event goes to every output whose filter
+  // matches, as a copy with its own queue, retry, breaker and dead-letter file. Copies share the
+  // node's in-flight window, so a destination that stops accepting eventually slows the source;
+  // give it a durable queue (which frees the slot once the batch is on disk) to isolate it. An
+  // event that matches no output is dropped, counted as filtered. At this stage each copy counts
+  // as an event: `in` includes the extra copies, `out` counts copies delivered.
+  repeated Output outputs = 4 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 16
+  }];
+  // shards runs this many copies of the transform chain on different cores and spreads batches
+  // over them round-robin (default 1). Order across batches is not kept, so it is refused for a
+  // pipeline with a stage that remembers events (aggregate, suppress, sample).
+  uint32 shards = 5 [
+    (buf.validate.field).uint32 = {
+      gte: 1
+      lte: 64
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  reserved 3;
+  reserved "sink";
+}
+
+// Output is one destination of a pipeline.
+message Output {
+  // sink is the id of the destination sink; each sink appears once per pipeline.
+  string sink = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 63
+  }];
+  // filter is an optional VRL boolean expression over the event; empty sends every event.
+  string filter = 2 [(buf.validate.field).string.max_len = 4096];
+}
+
+// Route sends events from a source to a pipeline.
+message Route {
+  // source is the id of the source.
+  string source = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 63
+  }];
+  // pipeline is the id of the pipeline.
+  string pipeline = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 63
+  }];
+  // filter is an optional VRL boolean expression; empty matches every event.
+  string filter = 3 [(buf.validate.field).string.max_len = 4096];
+}

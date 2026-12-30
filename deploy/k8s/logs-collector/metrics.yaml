@@ -1,0 +1,96 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Node and pod CPU and memory from each kubelet (through the API server's node proxy) as
+# OpenTelemetry-named gauges, sent to a Prometheus remote-write endpoint. One pod per node: each
+# reads only its own node (`NODE_NAME` from the downward API). Needs `get` on `nodes/proxy`,
+# granted below. Change `url` to your remote-write receiver.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tributary-metrics
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tributary-metrics
+rules:
+  - apiGroups: [""]
+    resources: [nodes/proxy]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tributary-metrics
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: tributary-metrics}
+subjects:
+  - {kind: ServiceAccount, name: tributary-metrics, namespace: default}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tributary-metrics
+data:
+  metrics.yaml: |
+    capabilities: [CAPABILITY_DATA]
+    telemetry: {metricsListen: "0.0.0.0:9464"}
+    sources:
+      - id: kubelet
+        kubernetesMetrics: {interval: 30s}
+    sinks:
+      - id: prom
+        http:
+          url: http://prometheus:9090/api/v1/write
+          format: FORMAT_PROMETHEUS_REMOTE_WRITE
+    pipelines:
+      - id: pass
+        outputs: [{sink: prom}]
+    routes:
+      - {source: kubelet, pipeline: pass}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: tributary-metrics
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: metrics}
+  updateStrategy: {type: RollingUpdate, rollingUpdate: {maxUnavailable: 1}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: metrics}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9464"
+        prometheus.io/path: /metrics
+    spec:
+      serviceAccountName: tributary-metrics
+      terminationGracePeriodSeconds: 45
+      tolerations:
+        - {operator: Exists}
+      securityContext: {runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: tributary
+          image: tributary
+          imagePullPolicy: IfNotPresent
+          args: [run, --config=/etc/tributary/metrics.yaml, --drain-timeout=30]
+          env:
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+          ports:
+            - {name: metrics, containerPort: 9464}
+          startupProbe: {httpGet: {path: /live, port: metrics}, periodSeconds: 2, failureThreshold: 30}
+          livenessProbe: {httpGet: {path: /live, port: metrics}, periodSeconds: 10}
+          readinessProbe: {httpGet: {path: /ready, port: metrics}, periodSeconds: 5}
+          resources:
+            requests: {cpu: 20m, memory: 48Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /etc/tributary, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: tributary-metrics}

@@ -1,0 +1,27 @@
+# Mask card numbers and email addresses in log lines before they leave the node, and drop a field
+# that must never be stored. Matching is plain VRL (regex), so any rule you can write applies.
+#   echo "user bob@example.com paid with 4111 1111 1111 1111" >> /tmp/tributary-redact/app.log
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - id: logs
+    fileTail:
+      include: ["/tmp/tributary-redact/*.log"]
+      stateDir: /tmp/tributary-redact-state
+      start: START_POSITION_BEGINNING
+sinks:
+  - id: out
+    file: {path: /tmp/tributary-redact.ndjson}
+pipelines:
+  - id: mask
+    outputs: [{sink: out}]
+    transforms:
+      - vrl:
+          source: |
+            body = string!(.body)
+            body = replace(body, r'\b\d{4}[ -]?\d{4}[ -]?\d{4}[ -]?\d{4}\b', "[card]")
+            body = replace(body, r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', "[email]")
+            .body = body
+routes:
+  - source: logs
+    pipeline: mask

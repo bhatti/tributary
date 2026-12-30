@@ -1,0 +1,19 @@
+version: v2
+plugins:
+  # Same generators as buf.gen.yaml, without doc comments (googleapis comments hold code blocks
+  # that rustdoc would run as tests).
+  - remote: buf.build/community/neoeinstein-prost:v0.5.0
+    out: crates/proto/src/generated
+    opt:
+      - compile_well_known_types
+      - extern_path=.google.protobuf=::prost_types
+      - extern_path=.google.protobuf.Empty=()
+      - bytes=.
+      - retain_enum_prefix
+      - disable_comments=.
+  - remote: buf.build/community/neoeinstein-tonic:v0.5.0
+    out: crates/proto/src/generated
+    opt:
+      - compile_well_known_types
+      - extern_path=.google.protobuf=::prost_types
+      - extern_path=.google.protobuf.Empty=()

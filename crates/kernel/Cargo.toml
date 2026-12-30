@@ -1,0 +1,20 @@
+[package]
+name = "tributary-kernel"
+description = "Pure domain core: effect traits, function results, batching rule"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tributary-proto = { path = "../proto" }
+prost = "0.14"
+prost-types = "0.14"
+thiserror = "2"
+
+[dev-dependencies]
+tributary-testkit = { path = "../testkit" }
+proptest = "1"
+
+[lints]
+workspace = true

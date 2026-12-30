@@ -1,0 +1,8 @@
+# A config fragment version: what workers run. ${out} is a parameter the group fills in.
+name: tenants/tributary/configFragments/base/versions/01ARZ3NDEKTSV4RRFFQ69G5FAV
+fragment:
+  sources: [{id: in, otlpGrpc: {listen: "0.0.0.0:4317"}}]
+  sinks: [{id: file, file: {path: "${out}"}}]
+  pipelines: [{id: pass, outputs: [{sink: file}]}]
+  routes: [{source: in, pipeline: pass}]
+params: [{name: out, required: true}]

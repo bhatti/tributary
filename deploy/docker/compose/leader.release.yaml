@@ -1,0 +1,11 @@
+# Node settings of the leader: its port, its database, authentication on, and the first admin.
+name: tributary
+version: 1.0.0
+node: {id: leader, listen_addr: "0.0.0.0:8000"}
+runtime:
+  db: {connection_string: "sqlite:///var/lib/tributary/leader.db", auto_migrate: true}
+  security:
+    disable_auth: false
+    jwt: {private_key_file: /etc/tributary/jwt.pem}   # one key shared by every node of the fleet
+    allow_insecure_node_transport: true               # plain HTTP between containers; use TLS across hosts
+    bootstrap_admin: {email: ops@example.com, tenant_id: tributary}

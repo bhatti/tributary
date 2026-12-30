@@ -1,0 +1,19 @@
+# Follow Kubernetes container logs (CRI format) from the kubelet's directory and write them as
+# events with k8s.* attributes. On a node: path defaults to /var/log/pods. Here: a local copy.
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - id: pods
+    kubernetesLogs:
+      path: /tmp/tributary-pods
+      stateDir: /tmp/tributary-pods-state
+      namespaces: [shop]
+sinks:
+  - id: out
+    file: {path: /tmp/tributary-k8s-logs.ndjson}
+pipelines:
+  - id: pass
+    outputs: [{sink: out}]
+routes:
+  - source: pods
+    pipeline: pass

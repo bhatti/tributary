@@ -1,0 +1,452 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.fleet.prv;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+import "tributary/v1/config/config.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Fleet Sync Messages"
+    version: "1.0"
+    description: "Messages exchanged between the control plane and nodes over PlexSpaces transport. Internal protocol between nodes and the control plane; not an HTTP API and not part of the public contract."
+  }
+};
+
+// Messages between the control plane and agents. They are actor messages carried over
+// PlexSpaces node transport (tell/ask, including thin WebSocket nodes), so there is no separate
+// fleet gRPC service. node_id is the PlexSpaces node id.
+//
+// Flow:
+//   1. Hello, once per connection: data that cannot change while the process runs.
+//   2. Heartbeat, periodic: only data that changes. The reply paces the next heartbeat, may ask
+//      for a fresh Hello, and lists TaskHints (small: kind, id, expiry), never task bodies.
+//   3. TaskRequest: the agent redeems a hint and receives the Task body.
+//   4. TaskResult: the agent reports the outcome.
+// A new kind of work is a new TaskKind and a new Task action; Hello and Heartbeat do not change.
+
+// Hello is sent when a node connects and again when the control plane asks. It holds only values
+// fixed for the lifetime of the process.
+message Hello {
+  reserved 8;
+  reserved "labels";
+  // node_id is the PlexSpaces node id.
+  string node_id = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 256
+  }];
+  // boot_id is a ULID created at process start; a new value means the node restarted.
+  string boot_id = 2 [(buf.validate.field).string.pattern = "^[0-9A-HJKMNP-TV-Z]{26}$"];
+  // software_version is the node binary version.
+  string software_version = 3 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 64
+  }];
+  // os is the operating system (for example linux).
+  string os = 4 [(buf.validate.field).string.max_len = 32];
+  // arch is the CPU architecture (for example aarch64).
+  string arch = 5 [(buf.validate.field).string.max_len = 32];
+  // capabilities are the roles the node runs.
+  repeated tributary.config.v1.Capability capabilities = 6 [(buf.validate.field).repeated = {
+    max_items: 8
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
+  // started is when the process started.
+  google.protobuf.Timestamp started = 7;
+}
+
+// Heartbeat is the periodic fleet-state message. It carries only values that can change.
+message Heartbeat {
+  // node_id is the PlexSpaces node id.
+  string node_id = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 256
+  }];
+  // hello_hash is the SHA-256 (hex) of the Hello this node sent; the control plane uses it to
+  // detect that it has lost the Hello (restart, failover) and asks for it again.
+  string hello_hash = 2 [(buf.validate.field).string.pattern = "^[0-9a-f]{64}$"];
+  // config is the node's configuration state.
+  ConfigState config = 3 [(buf.validate.field).required = true];
+  // health is the node's runtime state.
+  NodeHealth health = 4 [(buf.validate.field).required = true];
+  // facts_version increases whenever facts change; facts are present only on the first
+  // heartbeat after a change (and after a Hello), so unchanged facts cost nothing.
+  uint64 facts_version = 5 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  // facts are self-reported attributes (for example detected address); matching only, never
+  // trusted for authorization.
+  map<string, string> facts = 6 [(buf.validate.field).map = {
+    max_pairs: 64
+    keys: {
+      string: {
+        min_len: 1
+        max_len: 63
+      }
+    }
+    values: {
+      string: {max_len: 253}
+    }
+  }];
+}
+
+// ConfigState is what a node reports about its configuration.
+message ConfigState {
+  reserved 1, 4;
+  reserved "node_id", "software_version", "labels", "facts";
+  // running_version is the config version the node runs (empty before the first apply).
+  string running_version = 2 [(buf.validate.field).string.max_len = 512];
+  // running_sha256 is the digest of the bundle in use, for tamper and drift checks.
+  string running_sha256 = 3 [(buf.validate.field).string.pattern = "^([0-9a-f]{64})?$"];
+  // last_apply is the outcome of the most recent apply attempt.
+  ApplyResult last_apply = 5;
+}
+
+// NodeHealth is the node's runtime state at heartbeat time.
+message NodeHealth {
+  // state is the overall status.
+  HealthState state = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // generation is the running pipeline generation (increments on each blue/green reload).
+  uint64 generation = 2 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  // queued_events is the number of events waiting in sink queues.
+  uint64 queued_events = 3 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  // uptime is the time since process start.
+  google.protobuf.Duration uptime = 4 [(buf.validate.field).duration.gte = {}];
+  // detail is a short reason when state is not HEALTHY.
+  string detail = 5 [(buf.validate.field).string.max_len = 1024];
+}
+
+// HealthState is the overall node status.
+enum HealthState {
+  // HEALTH_STATE_UNSPECIFIED is never sent.
+  HEALTH_STATE_UNSPECIFIED = 0;
+  // HEALTH_STATE_HEALTHY means all stages run.
+  HEALTH_STATE_HEALTHY = 1;
+  // HEALTH_STATE_DEGRADED means data flows but a sink is failing or a queue is backing up.
+  HEALTH_STATE_DEGRADED = 2;
+  // HEALTH_STATE_DRAINING means the node is shutting down or draining.
+  HEALTH_STATE_DRAINING = 3;
+}
+
+// HeartbeatReply answers a Heartbeat.
+message HeartbeatReply {
+  // next_heartbeat is how long the node waits before the next heartbeat (the node adds jitter);
+  // the control plane lengthens it under load.
+  google.protobuf.Duration next_heartbeat = 1 [(buf.validate.field).duration = {
+    gt: {}
+    lte: {seconds: 86400}
+  }];
+  // hello_needed asks the node to send its Hello (and full facts) again.
+  bool hello_needed = 2;
+  // tasks are hints for work the node may fetch now; absent when there is none.
+  repeated TaskHint tasks = 3 [(buf.validate.field).repeated.max_items = 16];
+}
+
+// TaskKind is the type of work a task asks for.
+enum TaskKind {
+  // TASK_KIND_UNSPECIFIED is never sent.
+  TASK_KIND_UNSPECIFIED = 0;
+  // TASK_KIND_CONFIG_UPDATE applies a resolved config.
+  TASK_KIND_CONFIG_UPDATE = 1;
+  // TASK_KIND_RESTART restarts the node process.
+  TASK_KIND_RESTART = 2;
+  // TASK_KIND_DRAIN stops intake and flushes in-flight data.
+  TASK_KIND_DRAIN = 3;
+  // TASK_KIND_SOFTWARE_UPDATE moves the node to another software version.
+  TASK_KIND_SOFTWARE_UPDATE = 4;
+  // TASK_KIND_COLLECT_DIAGNOSTICS reports a bounded snapshot of the node's own metrics.
+  TASK_KIND_COLLECT_DIAGNOSTICS = 5;
+}
+
+// TaskHint tells a node that a task is waiting. It is small and fixed-size on purpose, and its
+// id is also the scheduler's grant: it expires, so a node that dies frees its slot.
+message TaskHint {
+  // id is the task ULID the node passes to TaskRequest.
+  string id = 1 [(buf.validate.field).string.pattern = "^[0-9A-HJKMNP-TV-Z]{26}$"];
+  // kind is the type of work.
+  TaskKind kind = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // expires is when the task stops being valid.
+  google.protobuf.Timestamp expires = 3 [(buf.validate.field).required = true];
+  // not_before spreads rollouts: the node must not start before this time.
+  google.protobuf.Timestamp not_before = 4;
+}
+
+// TaskRequest redeems a hint.
+message TaskRequest {
+  // node_id is the PlexSpaces node id of the requester.
+  string node_id = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 256
+  }];
+  // task_id is the TaskHint id.
+  string task_id = 2 [(buf.validate.field).string.pattern = "^[0-9A-HJKMNP-TV-Z]{26}$"];
+}
+
+// Task is the work itself, returned for a TaskRequest.
+message Task {
+  // id is the task ULID, used to correlate the result and to deduplicate redelivery.
+  string id = 1 [(buf.validate.field).string.pattern = "^[0-9A-HJKMNP-TV-Z]{26}$"];
+  // expires is how long the node may still start the task.
+  google.protobuf.Timestamp expires = 2 [(buf.validate.field).required = true];
+  // action is what to do; its arm matches the hint kind.
+  oneof action {
+    // config_update applies the offered config.
+    ConfigOffer config_update = 10;
+    // restart restarts the node process.
+    Restart restart = 11;
+    // drain stops intake and flushes in-flight data.
+    Drain drain = 12;
+    // software_update moves the node to another software version.
+    SoftwareOffer software_update = 13;
+    // collect_diagnostics returns the node's metrics snapshot in the result output.
+    CollectDiagnostics collect_diagnostics = 14;
+  }
+}
+
+// TaskResult is the node's report on a task.
+message TaskResult {
+  // task_id is the Task id.
+  string task_id = 1 [(buf.validate.field).string.pattern = "^[0-9A-HJKMNP-TV-Z]{26}$"];
+  // outcome is what happened.
+  TaskOutcome outcome = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // detail is a short reason when not completed.
+  string detail = 3 [(buf.validate.field).string.max_len = 1024];
+  // output is the task's result data (for example a diagnostics snapshot), at most 64 KiB.
+  bytes output = 4 [(buf.validate.field).bytes.max_len = 65536];
+}
+
+// CollectDiagnostics asks the node for a snapshot of its own metrics.
+message CollectDiagnostics {}
+
+// TaskOutcome is the result of a task.
+enum TaskOutcome {
+  // TASK_OUTCOME_UNSPECIFIED is never sent.
+  TASK_OUTCOME_UNSPECIFIED = 0;
+  // TASK_OUTCOME_ACCEPTED means the node will execute it (long-running tasks).
+  TASK_OUTCOME_ACCEPTED = 1;
+  // TASK_OUTCOME_COMPLETED means it finished successfully.
+  TASK_OUTCOME_COMPLETED = 2;
+  // TASK_OUTCOME_FAILED means it failed; see detail.
+  TASK_OUTCOME_FAILED = 3;
+  // TASK_OUTCOME_EXPIRED means the expiry passed before the node could run it.
+  TASK_OUTCOME_EXPIRED = 4;
+  // TASK_OUTCOME_DUPLICATE means the id was already handled.
+  TASK_OUTCOME_DUPLICATE = 5;
+}
+
+// ApplyResult is the outcome of one apply attempt.
+message ApplyResult {
+  // version is the attempted config version.
+  string version = 1 [(buf.validate.field).string.max_len = 512];
+  // status is the outcome.
+  ApplyStatus status = 2 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // detail is a short human-readable reason on failure.
+  string detail = 3 [(buf.validate.field).string.max_len = 1024];
+  // time is when the attempt finished.
+  google.protobuf.Timestamp time = 4;
+}
+
+// ApplyStatus is the outcome of an apply attempt.
+enum ApplyStatus {
+  // APPLY_STATUS_UNSPECIFIED is never sent.
+  APPLY_STATUS_UNSPECIFIED = 0;
+  // APPLY_STATUS_APPLIED means the new config is running.
+  APPLY_STATUS_APPLIED = 1;
+  // APPLY_STATUS_REJECTED means validation failed and the previous config kept running.
+  APPLY_STATUS_REJECTED = 2;
+  // APPLY_STATUS_ROLLED_BACK means the new config failed at runtime and was reverted.
+  APPLY_STATUS_ROLLED_BACK = 3;
+}
+
+// ConfigOffer is the control plane's reply to a ConfigState that differs from desired.
+// The node pulls the bundle from bundle_uri (presigned, short-lived) and verifies sha256.
+message ConfigOffer {
+  option (buf.validate.message).cel = {
+    id: "config_offer.exactly_one_payload"
+    message: "set exactly one of config_yaml and bundle_uri"
+    expression: "(this.config_yaml != '') != (this.bundle_uri != '')"
+  };
+  // version is the desired config version.
+  string version = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 512
+  }];
+  // sha256 is the expected bundle digest.
+  string sha256 = 2 [(buf.validate.field).string.pattern = "^[0-9a-f]{64}$"];
+  // bundle_uri is a presigned object-store URL, for bundles too large to send inline.
+  string bundle_uri = 3 [(buf.validate.field).string.max_len = 4096];
+  // expires is when bundle_uri stops working.
+  google.protobuf.Timestamp expires = 4;
+  // not_before spreads rollouts: the node must not start applying before this time.
+  google.protobuf.Timestamp not_before = 5;
+  // software is set when the node must also change its software version.
+  SoftwareOffer software = 6;
+  // config_yaml is the resolved node config sent inline (at most 1 MiB); sha256 covers these bytes.
+  string config_yaml = 7 [(buf.validate.field).string.max_bytes = 1048576];
+}
+
+// Restart restarts the node process.
+message Restart {}
+
+// Drain stops intake and flushes.
+message Drain {
+  // timeout bounds the flush.
+  google.protobuf.Duration timeout = 1 [(buf.validate.field).duration = {
+    gt: {}
+    lte: {seconds: 3600}
+  }];
+}
+
+// SoftwareOffer is sent with a ConfigOffer when the group's desired_software_version
+// differs from the node's. The node downloads the artifact, verifies sha256 and the
+// signature, stages it next to the running binary, restarts into it, and reverts on
+// its own if it is not healthy within health_deadline. No operator action on the host.
+message SoftwareOffer {
+  // version is the target software version.
+  string version = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 64
+  }];
+  // artifact_uri is the object-store URL of the artifact (file://, s3://, gs://, az://); nodes
+  // use their own credentials from the environment.
+  string artifact_uri = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 4096
+  }];
+  // sha256 is the artifact digest.
+  string sha256 = 3 [(buf.validate.field).string.pattern = "^[0-9a-f]{64}$"];
+  // signature is the detached Ed25519 signature over the hex text of sha256, made with the
+  // release key whose public half is pinned on every node.
+  bytes signature = 4 [(buf.validate.field).bytes = {
+    min_len: 1
+    max_len: 4096
+  }];
+  // health_deadline is how long the new version has to report healthy before the node reverts.
+  google.protobuf.Duration health_deadline = 5 [(buf.validate.field).duration = {
+    gt: {}
+    lte: {seconds: 3600}
+  }];
+}
+
+// FleetRequest is the single actor message type an agent sends to the control plane's fleet actor.
+message FleetRequest {
+  oneof body {
+    option (buf.validate.oneof).required = true;
+    // hello announces the node (once per connection or when asked).
+    Hello hello = 1;
+    // heartbeat reports changing state.
+    Heartbeat heartbeat = 2;
+    // task_request redeems a task hint.
+    TaskRequest task_request = 3;
+    // task_result reports a task outcome.
+    TaskResult task_result = 4;
+    // enroll redeems an enrollment token (the only request that carries no secret).
+    Enroll enroll = 5;
+  }
+  // node_id is the sender; it must equal the node id inside the body.
+  string node_id = 10 [(buf.validate.field).string.max_len = 256];
+  // secret is the node's secret from enrollment (empty only for Enroll).
+  string secret = 11 [(buf.validate.field).string.max_len = 256];
+}
+
+// Enroll redeems a one-time enrollment token.
+message Enroll {
+  // token is `<id>.<secret>` as printed when the operator created it.
+  string token = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 256
+  }];
+}
+
+// Enrolled is the answer to Enroll.
+message Enrolled {
+  // node_secret is shown once; the node keeps it and sends it with every request.
+  string node_secret = 1 [(buf.validate.field).string = {
+    min_len: 16
+    max_len: 256
+  }];
+}
+
+// FleetResponse is the control plane's reply to a FleetRequest; its arm matches the request.
+message FleetResponse {
+  oneof body {
+    option (buf.validate.oneof).required = true;
+    // hello answers a Hello.
+    HelloAck hello = 1;
+    // heartbeat answers a Heartbeat.
+    HeartbeatReply heartbeat = 2;
+    // task answers a TaskRequest.
+    Task task = 3;
+    // task_result acknowledges a TaskResult.
+    TaskResultAck task_result = 4;
+    // error says why the request was refused.
+    FleetError error = 5;
+    // enrolled answers an Enroll.
+    Enrolled enrolled = 6;
+  }
+}
+
+// HelloAck carries the hash the node must put in its heartbeats.
+message HelloAck {
+  // hello_hash is the SHA-256 (hex) the control plane computed for this Hello.
+  string hello_hash = 1 [(buf.validate.field).string.pattern = "^[0-9a-f]{64}$"];
+}
+
+// TaskResultAck acknowledges a TaskResult.
+message TaskResultAck {}
+
+// FleetError is a refused request.
+message FleetError {
+  // code is the reason class.
+  FleetErrorCode code = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // detail is a short human-readable reason.
+  string detail = 2 [(buf.validate.field).string.max_len = 1024];
+  // retry_after is the earliest the node should try again; set with THROTTLED and UNAVAILABLE
+  // when the control plane knows. The node adds jitter and backs off further while it keeps
+  // being refused.
+  google.protobuf.Duration retry_after = 3 [(buf.validate.field).duration = {
+    gte: {}
+    lte: {seconds: 3600}
+  }];
+}
+
+// FleetErrorCode classifies a refusal.
+enum FleetErrorCode {
+  // FLEET_ERROR_CODE_UNSPECIFIED is never sent.
+  FLEET_ERROR_CODE_UNSPECIFIED = 0;
+  // FLEET_ERROR_CODE_NOT_GRANTED means the task id is not an outstanding grant for the node.
+  FLEET_ERROR_CODE_NOT_GRANTED = 1;
+  // FLEET_ERROR_CODE_INVALID means the request was malformed.
+  FLEET_ERROR_CODE_INVALID = 2;
+  // FLEET_ERROR_CODE_UNAVAILABLE means the control plane could not serve it now; retry later.
+  FLEET_ERROR_CODE_UNAVAILABLE = 3;
+  // FLEET_ERROR_CODE_UNAUTHENTICATED means the node is not enrolled, its secret is wrong, or it
+  // was revoked; a token that is expired, used or unknown gets the same answer.
+  FLEET_ERROR_CODE_UNAUTHENTICATED = 4;
+  // FLEET_ERROR_CODE_THROTTLED means the control plane is busy and shed this request without
+  // deciding it (nothing changed); retry after `retry_after` with jitter.
+  FLEET_ERROR_CODE_THROTTLED = 5;
+}

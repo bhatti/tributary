@@ -1,0 +1,4 @@
+# A worker knows only where its leader is. Pipelines arrive from the leader after it enrolls.
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "0.0.0.0:9464"}
+cluster: {peers: [{nodeId: leader, address: "http://leader:8000"}]}

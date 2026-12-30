@@ -1,0 +1,19 @@
+# Receive syslog over TCP (newline or octet-counted frames) and write events to a file.
+#   logger --tcp -n 127.0.0.1 -P 5514 "hello"      # or: printf '<14>hello\n' | nc 127.0.0.1 5514
+# Set transport: TRANSPORT_UDP to receive datagrams instead.
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - id: sys
+    syslog: {listen: "127.0.0.1:5514", transport: TRANSPORT_TCP}
+sinks:
+  - id: out
+    file: {path: /tmp/tributary-syslog.ndjson}
+pipelines:
+  - id: pass
+    outputs: [{sink: out}]
+    transforms:
+      - vrl: {source: '.attributes.pipeline = "syslog-demo"'}
+routes:
+  - source: sys
+    pipeline: pass

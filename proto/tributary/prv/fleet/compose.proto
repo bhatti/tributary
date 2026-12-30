@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.fleet.prv;
+
+import "buf/validate/validate.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+import "tributary/v1/config/config.proto";
+import "tributary/v1/fleet/config_fragment.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Config Composition"
+    version: "1.0"
+    description: "Results of composing config fragments for one node. Internal contract between the config and control plane crates, not an HTTP endpoint."
+  }
+};
+
+// Preview is what composition decided for one node.
+message Preview {
+  // matched_groups are the names of the groups whose selector matched, in input order.
+  repeated string matched_groups = 1 [(buf.validate.field).repeated.max_items = 1024];
+  // config is the composed, validated configuration the node would receive.
+  tributary.config.v1.NodeConfig config = 2 [(buf.validate.field).required = true];
+}
+
+// NodeAttributes is what a selector can see of a node.
+message NodeAttributes {
+  // labels are control-plane assigned at enrollment and trusted (selector key `labels.<k>`).
+  map<string, string> labels = 1 [(buf.validate.field).map = {
+    max_pairs: 64
+    keys: {
+      string: {max_len: 63}
+    }
+    values: {
+      string: {max_len: 253}
+    }
+  }];
+  // facts are self-reported, for matching only (selector key `facts.<k>`).
+  map<string, string> facts = 2 [(buf.validate.field).map = {
+    max_pairs: 256
+    keys: {
+      string: {max_len: 63}
+    }
+    values: {
+      string: {max_len: 253}
+    }
+  }];
+}
+
+// AppliedFragment is one config fragment version as applied by a group, with its parameters.
+message AppliedFragment {
+  // version is the pinned, immutable version.
+  tributary.fleet.v1.ConfigFragmentVersion version = 1 [(buf.validate.field).required = true];
+  // params are the values for the fragment's declared parameters.
+  map<string, string> params = 2 [(buf.validate.field).map = {
+    max_pairs: 64
+    keys: {
+      string: {max_len: 63}
+    }
+    values: {
+      string: {max_len: 4096}
+    }
+  }];
+}

@@ -1,0 +1,1495 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Tributary ConfigFragment API",
+    "description": "ConfigFragments are small, versioned, composable pieces of node configuration (sources, sinks, pipelines, routes). Groups apply config fragments to the nodes their selector matches. There is no inheritance: config fragments compose by union, and a clash of component ids is a validation error.",
+    "version": "1.0"
+  },
+  "tags": [
+    {
+      "name": "ConfigFragmentService",
+      "description": "Composable pieces of node configuration"
+    }
+  ],
+  "schemes": [
+    "https"
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/v1/{name_1}": {
+      "get": {
+        "summary": "Get a config fragment version",
+        "description": "Returns one immutable config fragment version.",
+        "operationId": "GetConfigFragmentVersion",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/ConfigFragmentVersion"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name_1",
+            "description": "name is the resource name.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+/configFragments/[^/]+/versions/[^/]+"
+          }
+        ],
+        "tags": [
+          "ConfigFragments"
+        ]
+      }
+    },
+    "/v1/{name}": {
+      "get": {
+        "summary": "Get a config fragment",
+        "description": "Returns one config fragment.",
+        "operationId": "GetConfigFragment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/ConfigFragment"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "name is the resource name.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+/configFragments/[^/]+"
+          }
+        ],
+        "tags": [
+          "ConfigFragments"
+        ]
+      }
+    },
+    "/v1/{parent}/configFragments": {
+      "get": {
+        "summary": "List config fragments",
+        "description": "Lists the config fragments of a tenant, paginated.",
+        "operationId": "ListConfigFragments",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/ListConfigFragmentsResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "parent is the parent resource name.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+"
+          },
+          {
+            "name": "pageSize",
+            "description": "page_size is the maximum number of items (default 100, max 1000).",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "page_token continues a previous listing.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ConfigFragments"
+        ]
+      },
+      "post": {
+        "summary": "Create a config fragment",
+        "description": "Creates an empty config fragment. Add content with CreateConfigFragmentVersion.",
+        "operationId": "CreateConfigFragment",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/ConfigFragment"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "parent is the tenant resource name.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+"
+          },
+          {
+            "name": "configFragment",
+            "description": "config fragment is the config fragment to create.",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/ConfigFragment",
+              "required": [
+                "configFragment"
+              ]
+            }
+          },
+          {
+            "name": "configFragmentId",
+            "description": "config_fragment_id is the client-chosen id (AIP-133).",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "requestId",
+            "description": "request_id makes the call idempotent (AIP-155); a ULID.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ConfigFragments"
+        ]
+      }
+    },
+    "/v1/{parent}/versions": {
+      "get": {
+        "summary": "List config fragment versions",
+        "description": "Lists the versions of a config fragment, newest first.",
+        "operationId": "ListConfigFragmentVersions",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/ListConfigFragmentVersionsResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "parent is the parent resource name.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+/configFragments/[^/]+"
+          },
+          {
+            "name": "pageSize",
+            "description": "page_size is the maximum number of items (default 100, max 1000).",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "page_token continues a previous listing.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ConfigFragments"
+        ]
+      },
+      "post": {
+        "summary": "Create a config fragment version",
+        "description": "Validates the fragment (schema, VRL, references inside the fragment, params) and stores it as an immutable version. Rejected whole if anything is invalid.",
+        "operationId": "CreateConfigFragmentVersion",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/ConfigFragmentVersion"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "parent is the config fragment resource name.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+/configFragments/[^/]+"
+          },
+          {
+            "name": "fragmentVersion",
+            "description": "fragment_version carries the fragment, params and change note.",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/ConfigFragmentVersion",
+              "required": [
+                "fragmentVersion"
+              ]
+            }
+          },
+          {
+            "name": "requestId",
+            "description": "request_id makes the call idempotent (AIP-155); a ULID.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "ConfigFragments"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "ActorSink": {
+      "type": "object",
+      "properties": {
+        "peer": {
+          "type": "string",
+          "description": "peer is a `Cluster.peers` node id."
+        },
+        "source": {
+          "type": "string",
+          "description": "source is the id of the actor source on that peer."
+        },
+        "ackTimeout": {
+          "type": "string",
+          "description": "ack_timeout bounds the wait for the peer's acknowledgement (default 5s)."
+        }
+      },
+      "description": "ActorSink sends EventBatches to an actor source on a peer and waits for its acknowledgement."
+    },
+    "ActorSource": {
+      "type": "object",
+      "description": "ActorSource is an actor that accepts EventBatches from peers. It acknowledges a batch only after\nthe node has accepted it, so the sender retries until then (at least once)."
+    },
+    "AggregateTransform": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "name is the metric name prefix, for example `http_requests`."
+        },
+        "window": {
+          "type": "string",
+          "description": "window is the length of a tumbling window."
+        },
+        "groupBy": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "group_by are the fields that make a group: `body`, `severity_text` or `attributes.\u003cname\u003e`\n(the attribute keeps its name on the metric)."
+        },
+        "valueField": {
+          "type": "string",
+          "description": "value_field is the numeric field to aggregate: `metric.value`, `body` or\n`attributes.\u003cname\u003e`; events where it is absent or not a number add to the count only."
+        },
+        "functions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Function"
+          },
+          "description": "functions are the statistics to emit."
+        },
+        "maxGroups": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_groups bounds the groups per window (default 10000)."
+        }
+      },
+      "description": "AggregateTransform absorbs events and emits metric events: for each group (the values of\n`group_by`) and each tumbling window, one gauge per function, named `\u003cname\u003e_\u003cfunction\u003e`\n(`_count` has unit `1`), carrying the group values as attributes and the window end as its\ntime. Windows are aligned to the wall clock (a 1m window ends on the minute) and flushed by a\nperiodic tick and at shutdown or reload, so a quiet group's last window is not lost. An\nabsorbed event is counted as dropped with reason aggregated; an event for a new group when\n`max_groups` is reached is counted as dropped with reason overflow. It must be the last\ntransform of its pipeline, and every function but `count` needs `value_field`. Percentiles come from a\nbounded sketch per group (at most about 2000 buckets, 1% relative error); one is kept only for\ngroups of a transform that asks for a percentile. Metric events\nreach only sinks that carry metrics."
+    },
+    "Any": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": {}
+    },
+    "Batching": {
+      "type": "object",
+      "properties": {
+        "maxEvents": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_events is the event count limit (default 256)."
+        },
+        "maxBytes": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_bytes is the encoded size limit (default 1 MiB)."
+        },
+        "maxDelay": {
+          "type": "string",
+          "description": "max_delay is the longest an event waits in an open batch (default 100 ms)."
+        }
+      },
+      "description": "Batching is the flush rule: whichever limit is reached first closes the batch."
+    },
+    "CircuitBreaker": {
+      "type": "object",
+      "properties": {
+        "failureThreshold": {
+          "type": "integer",
+          "format": "int64",
+          "description": "failure_threshold is the number of consecutive failures that opens the circuit (default 5)."
+        },
+        "openFor": {
+          "type": "string",
+          "description": "open_for is how long the circuit stays open before a probe (default 10 s; whole seconds)."
+        }
+      },
+      "description": "CircuitBreaker opens after consecutive failures, rejects calls while open, then lets probe\ncalls through; enough successes close it. Rejected calls are not delivery attempts."
+    },
+    "Collector": {
+      "type": "string",
+      "enum": [
+        "COLLECTOR_UNSPECIFIED",
+        "COLLECTOR_CPU",
+        "COLLECTOR_MEMORY",
+        "COLLECTOR_FILESYSTEM",
+        "COLLECTOR_NETWORK"
+      ],
+      "default": "COLLECTOR_UNSPECIFIED",
+      "description": "Collector is a group of metrics.\n\n - COLLECTOR_UNSPECIFIED: COLLECTOR_UNSPECIFIED is invalid.\n - COLLECTOR_CPU: COLLECTOR_CPU is CPU utilization and the load averages.\n - COLLECTOR_MEMORY: COLLECTOR_MEMORY is memory usage and utilization.\n - COLLECTOR_FILESYSTEM: COLLECTOR_FILESYSTEM is usage and utilization of each mounted disk.\n - COLLECTOR_NETWORK: COLLECTOR_NETWORK is bytes received and transmitted by each interface."
+    },
+    "ConfigComponents": {
+      "type": "object",
+      "properties": {
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/Source"
+          },
+          "description": "sources receive data."
+        },
+        "sinks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/Sink"
+          },
+          "description": "sinks send data out."
+        },
+        "pipelines": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/Pipeline"
+          },
+          "description": "pipelines are ordered transform chains ending at a sink."
+        },
+        "routes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/Route"
+          },
+          "description": "routes pick a pipeline for each event by source and optional filter."
+        }
+      },
+      "description": "ConfigComponents is the part of a node config a config fragment contributes: components only. The node\nconfig a node runs is the composition of the components of every config fragment that applies to it, plus\nnode-level settings from the control plane. Fragments compose by union; two fragments that\ndefine the same component id are a conflict (an error), never an override."
+    },
+    "ConfigFragment": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "name is the resource name; empty in a create request."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "display_name is a human label."
+        },
+        "description": {
+          "type": "string",
+          "description": "description says what the config fragment does and what it expects from the node."
+        },
+        "etag": {
+          "type": "string",
+          "description": "etag guards against lost updates (AIP-154).",
+          "readOnly": true
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "description": "create_time is when the config fragment was created.",
+          "readOnly": true
+        }
+      },
+      "description": "A named, versioned, composable piece of node configuration.",
+      "title": "ConfigFragment",
+      "required": [
+        "name"
+      ]
+    },
+    "ConfigFragmentVersion": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "name is the resource name; the id is a ULID."
+        },
+        "fragment": {
+          "$ref": "#/definitions/ConfigComponents",
+          "description": "fragment is the configuration this version contributes. String values may contain\n`${param}` placeholders for the declared params; a placeholder with no declared param is\nrejected when the version is created."
+        },
+        "params": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/FragmentParam"
+          },
+          "description": "params are the placeholders a group may set when it applies the config fragment."
+        },
+        "sha256": {
+          "type": "string",
+          "description": "sha256 is the digest of the canonical encoding of fragment and params.",
+          "readOnly": true
+        },
+        "message": {
+          "type": "string",
+          "description": "message is the author's change note."
+        },
+        "createTime": {
+          "type": "string",
+          "format": "date-time",
+          "description": "create_time is when the version was created.",
+          "readOnly": true
+        }
+      },
+      "description": "An immutable, validated version of a config fragment.",
+      "title": "ConfigFragmentVersion",
+      "required": [
+        "name",
+        "fragment"
+      ]
+    },
+    "CriFraming": {
+      "type": "object",
+      "description": "CriFraming reads the container runtime (CRI) log format written for every container of a pod.\nA line that does not have the format is delivered as it is with `breaker.parse_error` = true."
+    },
+    "CsvFormat": {
+      "type": "object",
+      "properties": {
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "columns name the fields in order; a row with more fields keeps the extra ones under\n`_\u003cindex\u003e`, a row with fewer leaves the missing ones out."
+        },
+        "delimiter": {
+          "type": "string",
+          "description": "delimiter is one ASCII character (default \",\")."
+        }
+      },
+      "description": "CsvFormat parses the record as a CSV row."
+    },
+    "EventBreaker": {
+      "type": "object",
+      "properties": {
+        "lines": {
+          "$ref": "#/definitions/LineFraming",
+          "description": "lines: a record ends at a newline (a carriage return before it is dropped); empty lines\ncarry nothing and are skipped."
+        },
+        "multiline": {
+          "$ref": "#/definitions/MultilineFraming",
+          "description": "multiline: a record starts at every line that matches `start_pattern` and runs to the line\nbefore the next such line (stack traces, wrapped messages)."
+        },
+        "jsonArray": {
+          "$ref": "#/definitions/JsonArrayFraming",
+          "description": "json_array: the bytes are JSON arrays of values; each element is one record."
+        },
+        "cri": {
+          "$ref": "#/definitions/CriFraming",
+          "description": "cri: the lines are in the container runtime log format (`\u003ctime\u003e \u003cstream\u003e \u003cP|F\u003e \u003ctext\u003e`):\npartial lines (P) are joined with the following ones up to the full line (F), the line time\nbecomes the event time, and `log.iostream` (stdout or stderr) is added as attribute."
+        },
+        "raw": {
+          "$ref": "#/definitions/RawFormat",
+          "description": "raw: the body is the record text."
+        },
+        "json": {
+          "$ref": "#/definitions/v1.JsonFormat",
+          "description": "json: the record is a JSON value and becomes the body as structured data; a record that is\nnot valid JSON is delivered as text with attribute `breaker.parse_error` = true."
+        },
+        "csv": {
+          "$ref": "#/definitions/CsvFormat",
+          "description": "csv: the record is one CSV row whose fields become a map keyed by `columns`."
+        },
+        "maxEventBytes": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_event_bytes bounds one record (default 64 KiB). A longer record is delivered in pieces of\nat most that size, so memory stays bounded whatever the input holds."
+        }
+      },
+      "description": "EventBreaker turns raw bytes into events in two independent steps: framing finds where one\nrecord ends and the next begins, the format turns a record into the event body. Bytes that do\nnot yet end a record are kept for the next read; nothing is skipped or dropped silently."
+    },
+    "FileSink": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "path is the output file."
+        }
+      },
+      "description": "FileSink writes newline-delimited JSON events."
+    },
+    "FileTailSource": {
+      "type": "object",
+      "properties": {
+        "include": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "include is the list of glob patterns of files to follow, for example /var/log/app/*.log."
+        },
+        "stateDir": {
+          "type": "string",
+          "description": "state_dir holds the checkpoint file of this source (created when missing)."
+        },
+        "start": {
+          "$ref": "#/definitions/StartPosition",
+          "description": "start applies to files with no checkpoint that exist when the node starts; a file that\nappears later is read from its beginning."
+        },
+        "breaker": {
+          "$ref": "#/definitions/EventBreaker",
+          "description": "breaker cuts the file's bytes into events (default: one event per line)."
+        },
+        "pollInterval": {
+          "type": "string",
+          "description": "poll_interval is how often files are checked for new data (default 250 ms)."
+        }
+      },
+      "description": "FileTailSource follows the files matching `include` and delivers each complete line as an event\n(body = the line; attribute `log.file.path`). Its read position is checkpointed in `state_dir`\nonly past events that are final downstream (written, or durable in a sink queue), so a crash\nor restart re-reads at most the events that were not, never skips one. A file is tracked by\ndevice and inode: a rename (log rotation) is followed to its end, a truncation restarts the\nfile at its beginning and is counted."
+    },
+    "Format": {
+      "type": "string",
+      "enum": [
+        "FORMAT_UNSPECIFIED",
+        "FORMAT_NDJSON",
+        "FORMAT_JSON_ARRAY",
+        "FORMAT_SPLUNK_HEC",
+        "FORMAT_ELASTIC_BULK",
+        "FORMAT_LOKI_PUSH",
+        "FORMAT_OTLP_HTTP",
+        "FORMAT_PROMETHEUS_REMOTE_WRITE"
+      ],
+      "default": "FORMAT_UNSPECIFIED",
+      "description": "Format is the body format.\n\n - FORMAT_UNSPECIFIED: FORMAT_UNSPECIFIED is invalid.\n - FORMAT_NDJSON: FORMAT_NDJSON is one JSON event per line.\n - FORMAT_JSON_ARRAY: FORMAT_JSON_ARRAY is a JSON array of events.\n - FORMAT_SPLUNK_HEC: FORMAT_SPLUNK_HEC is the Splunk HTTP Event Collector format.\n - FORMAT_ELASTIC_BULK: FORMAT_ELASTIC_BULK is the Elasticsearch bulk API format.\n - FORMAT_LOKI_PUSH: FORMAT_LOKI_PUSH is the Loki push API format.\n - FORMAT_OTLP_HTTP: FORMAT_OTLP_HTTP is OTLP logs over HTTP with a protobuf body.\n - FORMAT_PROMETHEUS_REMOTE_WRITE: FORMAT_PROMETHEUS_REMOTE_WRITE is Prometheus remote write 1.0."
+    },
+    "FragmentParam": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "name is the placeholder name used as `${name}`."
+        },
+        "defaultValue": {
+          "type": "string",
+          "description": "default_value is used when the group sets nothing; empty with `required` set means the\ngroup must set it."
+        },
+        "required": {
+          "type": "boolean",
+          "description": "required means a group applying the config fragment must provide a value."
+        },
+        "description": {
+          "type": "string",
+          "description": "description says what the value is."
+        }
+      },
+      "description": "FragmentParam declares a value a group can set when it applies the config fragment."
+    },
+    "Function": {
+      "type": "string",
+      "enum": [
+        "FUNCTION_UNSPECIFIED",
+        "FUNCTION_COUNT",
+        "FUNCTION_SUM",
+        "FUNCTION_MIN",
+        "FUNCTION_MAX",
+        "FUNCTION_AVG",
+        "FUNCTION_P50",
+        "FUNCTION_P95",
+        "FUNCTION_P99"
+      ],
+      "default": "FUNCTION_UNSPECIFIED",
+      "description": "Function is one statistic of the values in a window.\n\n - FUNCTION_UNSPECIFIED: FUNCTION_UNSPECIFIED is invalid.\n - FUNCTION_COUNT: FUNCTION_COUNT is the number of events.\n - FUNCTION_SUM: FUNCTION_SUM is the sum of the values.\n - FUNCTION_MIN: FUNCTION_MIN is the smallest value.\n - FUNCTION_MAX: FUNCTION_MAX is the largest value.\n - FUNCTION_AVG: FUNCTION_AVG is the mean of the values.\n - FUNCTION_P50: FUNCTION_P50 is the median, within 1% relative error.\n - FUNCTION_P95: FUNCTION_P95 is the 95th percentile, within 1% relative error.\n - FUNCTION_P99: FUNCTION_P99 is the 99th percentile, within 1% relative error."
+    },
+    "HostMetricsSource": {
+      "type": "object",
+      "properties": {
+        "interval": {
+          "type": "string",
+          "description": "interval is the time between reports (default 15 s)."
+        },
+        "collectors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/Collector"
+          },
+          "description": "collectors selects the groups to report (default: all)."
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "labels are added to every event as attributes."
+        }
+      },
+      "description": "HostMetricsSource reports the host's own metrics every `interval`, as metric events named after\nthe OpenTelemetry system semantic conventions: `system.cpu.utilization` (ratio 0 to 1),\n`system.cpu.load_average.1m|5m|15m`, `system.memory.usage` (bytes, attribute\n`system.memory.state` = used or free) and `system.memory.utilization`,\n`system.filesystem.usage` (bytes, `system.filesystem.state`, `system.filesystem.mountpoint`,\n`system.device`) and `system.filesystem.utilization`, and `system.network.io` (cumulative bytes,\n`network.io.direction` = receive or transmit, `system.device`). Every event carries\n`host.name` and the configured labels. Metric events can only go to sinks that carry metrics."
+    },
+    "HttpSink": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "url is the full endpoint, for example https://splunk:8088/services/collector/event."
+        },
+        "format": {
+          "$ref": "#/definitions/Format",
+          "description": "format is the body format."
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "headers are added to every request (authorization, tenant ids). They are part of the config\nfile: deliver the file as a secret when it holds a token."
+        },
+        "timeout": {
+          "type": "string",
+          "description": "timeout is the time allowed for one request (default 10 s)."
+        },
+        "compression": {
+          "$ref": "#/definitions/HttpSink.Compression",
+          "description": "compression is the body encoding (default none)."
+        },
+        "index": {
+          "type": "string",
+          "description": "index is the Elasticsearch index (required for FORMAT_ELASTIC_BULK)."
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "labels are the Loki stream labels added to `source` (FORMAT_LOKI_PUSH)."
+        }
+      },
+      "description": "HttpSink posts each batch as one HTTP request to `url`. `format` chooses the body, which is what\ndiffers between destinations; the sink never guesses it from the URL.\n\n- NDJSON, JSON_ARRAY: the events as Tributary writes them to files (logs and metrics).\n- SPLUNK_HEC: Splunk HTTP Event Collector `/services/collector/event` (logs). Put the token in\n  `headers` as `Authorization: Splunk \u003ctoken\u003e`.\n- ELASTIC_BULK: the Elasticsearch/OpenSearch `_bulk` API (logs), into `index`. Document ids are\n  `\u003cbatch id\u003e-\u003cposition\u003e`, so a redelivered batch overwrites itself instead of duplicating.\n- LOKI_PUSH: Loki `/loki/api/v1/push` (logs). Stream labels are `source` plus `labels`; the\n  line is the body (text as is, anything else as JSON).\n- OTLP_HTTP: OTLP over HTTP with a protobuf body, `/v1/logs` (logs).\n- PROMETHEUS_REMOTE_WRITE: remote-write 1.0, Snappy-compressed protobuf (metrics). Dots in\n  names and label names become underscores.\n\nA response of 2xx is delivery; 408, 429 and 5xx (and connection failures) are retried with the\nsink's retry policy; any other 4xx is permanent and dead-lettered. A format that carries logs\nonly refuses a batch with metric events (and remote write refuses logs), permanently."
+    },
+    "HttpSink.Compression": {
+      "type": "string",
+      "enum": [
+        "COMPRESSION_UNSPECIFIED",
+        "COMPRESSION_NONE",
+        "COMPRESSION_GZIP"
+      ],
+      "default": "COMPRESSION_UNSPECIFIED",
+      "description": "Compression is the content encoding of the request body.\n\n - COMPRESSION_UNSPECIFIED: COMPRESSION_UNSPECIFIED is treated as none (remote write is always Snappy).\n - COMPRESSION_NONE: COMPRESSION_NONE sends the body as is.\n - COMPRESSION_GZIP: COMPRESSION_GZIP sends `Content-Encoding: gzip`."
+    },
+    "HttpSource": {
+      "type": "object",
+      "properties": {
+        "listen": {
+          "type": "string",
+          "description": "listen is the bind address, for example 127.0.0.1:8088."
+        },
+        "maxBodyBytes": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_body_bytes limits one request body (default 1 MiB)."
+        }
+      },
+      "description": "HttpSource also receives OTLP/HTTP logs: `POST /v1/logs` with a protobuf body (gzip allowed).\nIt receives JSON events pushed over HTTP: `POST /v1/events` with a JSON object, a JSON\narray of objects, or newline-delimited JSON (`application/x-ndjson`). Replies 202 when every\nevent was accepted, 429 with Retry-After when the pipeline is full, 503 when the node is\nshutting down."
+    },
+    "JsonArrayFraming": {
+      "type": "object",
+      "description": "JsonArrayFraming splits JSON arrays into their elements."
+    },
+    "KubernetesApi": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "url is the API server (default https://kubernetes.default.svc)."
+        },
+        "tokenFile": {
+          "type": "string",
+          "description": "token_file holds the bearer token (default /var/run/secrets/kubernetes.io/serviceaccount/token)."
+        },
+        "caFile": {
+          "type": "string",
+          "description": "ca_file is the PEM certificate that signed the API server's certificate (default\n/var/run/secrets/kubernetes.io/serviceaccount/ca.crt)."
+        }
+      },
+      "description": "KubernetesApi is how a source reaches the Kubernetes API server. The defaults are what a pod\nhas: the in-cluster address and its service account token and CA certificate. The token file\nis read on every request, because the kubelet rotates it."
+    },
+    "KubernetesEventsSource": {
+      "type": "object",
+      "properties": {
+        "api": {
+          "$ref": "#/definitions/KubernetesApi",
+          "description": "api is how to reach the API server."
+        },
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "namespaces limits the events to these namespaces (default: all, which needs a ClusterRole)."
+        },
+        "interval": {
+          "type": "string",
+          "description": "interval is the time between lists (default 10 s)."
+        }
+      },
+      "description": "KubernetesEventsSource lists the cluster's events every `interval` and delivers each new or\nupdated one as a log event: the message is the body, `Warning` is severity 13 (WARN) and\n`Normal` 9 (INFO), the event's last time is the event time, and attributes say what happened to\nwhat (`k8s.event.reason`, `k8s.event.name`, `k8s.namespace.name`, `k8s.object.kind`,\n`k8s.object.name`, `k8s.event.count`). The first list only records what already exists, so a\nrestart does not repeat the last hour; an event that happens while the collector is down is\nlost (events expire after an hour in the cluster). Run one replica: two would deliver every\nevent twice. Needs RBAC `list` on `events` (cluster-wide, or per namespace in `namespaces`)."
+    },
+    "KubernetesLogsSource": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "path is the directory of the pod logs (default /var/log/pods)."
+        },
+        "stateDir": {
+          "type": "string",
+          "description": "state_dir holds the checkpoint; it must survive restarts (a hostPath in a DaemonSet)."
+        },
+        "start": {
+          "$ref": "#/definitions/StartPosition",
+          "description": "start says where to begin a file first seen at start (default beginning)."
+        },
+        "namespaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "namespaces limits the logs to these namespaces (default: all)."
+        },
+        "pollInterval": {
+          "type": "string",
+          "description": "poll_interval is how often the directory is rescanned (default 250 ms)."
+        }
+      },
+      "description": "KubernetesLogsSource follows the container logs the kubelet writes under `/var/log/pods` (mount\nit read-only into the collector pod). Each file is read as a file tail source with the CRI\nbreaker, so partial lines are joined and the line time is the event time, and each event\ncarries what the path says: `k8s.namespace.name`, `k8s.pod.name`, `k8s.pod.uid`,\n`k8s.container.name`, `k8s.container.restart_count` (OpenTelemetry names), plus `log.iostream`\nand `log.file.path`. Pod labels and annotations are not added (no API access is needed). The\nread position is checkpointed like a file tail's, so a restart neither skips nor, beyond the\nevents that were not final, repeats lines."
+    },
+    "KubernetesMetricsSource": {
+      "type": "object",
+      "properties": {
+        "api": {
+          "$ref": "#/definitions/KubernetesApi",
+          "description": "api is how to reach the API server."
+        },
+        "nodeNameEnv": {
+          "type": "string",
+          "description": "node_name_env is the environment variable that holds this node's name (default NODE_NAME;\nset it from the downward API `spec.nodeName`)."
+        },
+        "interval": {
+          "type": "string",
+          "description": "interval is the time between reads (default 30 s)."
+        }
+      },
+      "description": "KubernetesMetricsSource reads the kubelet's summary of its node through the API server's node\nproxy (`/api/v1/nodes/\u003cnode\u003e/proxy/stats/summary`) every `interval` and delivers gauges named\nafter the OpenTelemetry Kubernetes conventions: `k8s.node.cpu.usage` and `k8s.pod.cpu.usage`\n(CPUs in use), `k8s.node.memory.working_set` and `k8s.pod.memory.working_set` (bytes), with\n`k8s.node.name` and, for pods, `k8s.namespace.name`, `k8s.pod.name` and `k8s.pod.uid`. Run it\nas a DaemonSet: the node name comes from the environment variable `node_name_env`. Needs RBAC\n`get` on `nodes/proxy`."
+    },
+    "LineFraming": {
+      "type": "object",
+      "description": "LineFraming is newline framing."
+    },
+    "ListConfigFragmentVersionsResponse": {
+      "type": "object",
+      "properties": {
+        "fragmentVersions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/ConfigFragmentVersion"
+          },
+          "description": "fragment_versions is one page."
+        },
+        "nextPageToken": {
+          "type": "string",
+          "description": "next_page_token is empty on the last page."
+        }
+      },
+      "description": "ListConfigFragmentVersionsResponse is the response for ListConfigFragmentVersions."
+    },
+    "ListConfigFragmentsResponse": {
+      "type": "object",
+      "properties": {
+        "configFragments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/ConfigFragment"
+          },
+          "description": "config_fragments is one page."
+        },
+        "nextPageToken": {
+          "type": "string",
+          "description": "next_page_token is empty on the last page."
+        }
+      },
+      "description": "ListConfigFragmentsResponse is the response for ListConfigFragments."
+    },
+    "LookupTransform": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "path is the CSV file on the node."
+        },
+        "keyField": {
+          "type": "string",
+          "description": "key_field is `body`, `severity_text` or `attributes.\u003cname\u003e`."
+        },
+        "matchColumn": {
+          "type": "string",
+          "description": "match_column is the column compared with the key."
+        },
+        "outputPrefix": {
+          "type": "string",
+          "description": "output_prefix is put before each added attribute name (default `lookup.`)."
+        }
+      },
+      "description": "LookupTransform enriches events from a CSV file (first row = column names). The file is read\nwhen a generation is built (start, reload or fleet change), so a changed table takes effect\nthrough the normal blue/green swap, and a missing or invalid file refuses the reload. When the\nevent's key equals the `match_column` value of a row, every other column is added as attribute\n`\u003coutput_prefix\u003e\u003ccolumn\u003e`; an event whose key is not in the table passes unchanged."
+    },
+    "MultilineFraming": {
+      "type": "object",
+      "properties": {
+        "startPattern": {
+          "type": "string",
+          "description": "start_pattern is a regular expression (RE2 syntax, no backtracking) matched against each\nline; a match starts a new record. Lines before the first match form a record of their own."
+        },
+        "flushAfter": {
+          "type": "string",
+          "description": "flush_after is how long a source waits without new data before delivering the open record\n(default 1 s); a line that arrives later starts another record."
+        }
+      },
+      "description": "MultilineFraming starts a record at each line matching a pattern."
+    },
+    "ObjectStoreSink": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "url is the destination prefix: s3://bucket/prefix, gs://bucket/prefix, az://container/prefix,\nor file:///absolute/path. Objects go under dt=YYYY-MM-DD/hour=HH/ (UTC, write time)."
+        },
+        "options": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "options are provider settings (for example region, endpoint, allow_http). Credentials come\nfrom the provider's standard chain (instance role, workload identity), never from this file."
+        }
+      },
+      "description": "ObjectStoreSink writes one Parquet object per merged batch (zstd-compressed; columns\ntime_unix_nano, severity_number, severity_text, body, attributes, resource, trace_id, span_id,\nsource; attributes and resource are JSON text so any query engine can read them). The object\nname is derived from the batch id, so a redelivered batch overwrites itself instead of\nduplicating. Pair it with `batching` so objects are large."
+    },
+    "ObjectStoreSource": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "url is the prefix to read, for example s3://bucket/logs or file:///var/archive."
+        },
+        "options": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "options are the store's settings (region, endpoint, credentials), as in the object-store sink."
+        },
+        "interval": {
+          "type": "string",
+          "description": "interval is the time between listings (default 30 s)."
+        },
+        "stateDir": {
+          "type": "string",
+          "description": "state_dir holds the set of delivered objects."
+        },
+        "maxObjectBytes": {
+          "type": "string",
+          "format": "uint64",
+          "description": "max_object_bytes limits one object, after decompression (default 256 MiB)."
+        },
+        "maxObjectsPerPoll": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_objects_per_poll limits the objects delivered per listing (default 100), so one poll\nstays short and a huge backlog is worked through over several polls."
+        }
+      },
+      "description": "ObjectStoreSource lists `url` (a prefix in S3, GCS, Azure or a local directory) every\n`interval` and delivers the events of each object it has not delivered yet, oldest key first.\nThe format follows the extension: `.parquet` is the archive the object-store sink writes (an\nexact round trip: time, severity, body, attributes, resource, trace and span ids), and\n`.ndjson`, `.jsonl`, `.json` or `.log`, optionally followed by `.gz`, are JSON lines mapped like\nthe HTTP source (a line that is not JSON counts as `dropped{reason=\"invalid\"}`). Any other\nobject is skipped and counted. Delivered objects are remembered in `state_dir` (name and\nversion), and an object is marked only after its events are final downstream, so a crash\nre-reads at most the object in flight (at-least-once). The remembered set is pruned to the\ncurrent listing, so it is as large as the prefix. An object larger than `max_object_bytes` (after\ndecompression) is skipped and counted; a failed read is retried on the next poll."
+    },
+    "OtlpGrpcSink": {
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "description": "endpoint is the receiver address, for example http://collector:4317."
+        },
+        "compression": {
+          "$ref": "#/definitions/OtlpGrpcSink.Compression",
+          "description": "compression of the export requests; the receiver of this product accepts gzip and zstd."
+        }
+      },
+      "description": "OtlpGrpcSink sends OTLP logs to a receiver."
+    },
+    "OtlpGrpcSink.Compression": {
+      "type": "string",
+      "enum": [
+        "COMPRESSION_UNSPECIFIED",
+        "COMPRESSION_NONE",
+        "COMPRESSION_GZIP",
+        "COMPRESSION_ZSTD"
+      ],
+      "default": "COMPRESSION_UNSPECIFIED",
+      "description": "Compression is the gRPC message compression of exports.\n\n - COMPRESSION_UNSPECIFIED: COMPRESSION_UNSPECIFIED is treated as none.\n - COMPRESSION_NONE: COMPRESSION_NONE sends messages as they are.\n - COMPRESSION_GZIP: COMPRESSION_GZIP sends `grpc-encoding: gzip` (the default of standard exporters).\n - COMPRESSION_ZSTD: COMPRESSION_ZSTD sends `grpc-encoding: zstd`."
+    },
+    "OtlpGrpcSource": {
+      "type": "object",
+      "properties": {
+        "listen": {
+          "type": "string",
+          "description": "listen is the bind address, for example 127.0.0.1:4317."
+        }
+      },
+      "description": "OtlpGrpcSource receives OTLP logs over gRPC."
+    },
+    "Output": {
+      "type": "object",
+      "properties": {
+        "sink": {
+          "type": "string",
+          "description": "sink is the id of the destination sink; each sink appears once per pipeline."
+        },
+        "filter": {
+          "type": "string",
+          "description": "filter is an optional VRL boolean expression over the event; empty sends every event."
+        }
+      },
+      "description": "Output is one destination of a pipeline."
+    },
+    "Pipeline": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "id is unique within the config."
+        },
+        "transforms": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/Transform"
+          },
+          "description": "transforms run in order."
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/Output"
+          },
+          "description": "outputs receive the events the transforms pass. An event goes to every output whose filter\nmatches, as a copy with its own queue, retry, breaker and dead-letter file. Copies share the\nnode's in-flight window, so a destination that stops accepting eventually slows the source;\ngive it a durable queue (which frees the slot once the batch is on disk) to isolate it. An\nevent that matches no output is dropped, counted as filtered. At this stage each copy counts\nas an event: `in` includes the extra copies, `out` counts copies delivered."
+        },
+        "shards": {
+          "type": "integer",
+          "format": "int64",
+          "description": "shards runs this many copies of the transform chain on different cores and spreads batches\nover them round-robin (default 1). Order across batches is not kept, so it is refused for a\npipeline with a stage that remembers events (aggregate, suppress, sample)."
+        }
+      },
+      "description": "Pipeline is an ordered chain of transforms that ends at one or more outputs."
+    },
+    "PrometheusRemoteWriteSource": {
+      "type": "object",
+      "properties": {
+        "listen": {
+          "type": "string",
+          "description": "listen is the bind address, for example 0.0.0.0:9201."
+        },
+        "maxBodyBytes": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_body_bytes limits one request, compressed and decompressed (default 16 MiB)."
+        }
+      },
+      "description": "PrometheusRemoteWriteSource accepts Prometheus remote-write 1.0 pushes (`POST /api/v1/write`,\nSnappy-compressed protobuf, as sent by Prometheus, Grafana Agent and OpenTelemetry collectors)\nand delivers one metric event per sample: the `__name__` label is the metric name, the other\nlabels are attributes, the sample time is the event time. The kind comes from the name\n(`_total`, `_count`, `_sum` and `_bucket` are counters, everything else a gauge) because the\nrequest carries no types. Stale markers and NaN samples are counted as dropped (filtered).\nReplies: 204 accepted, 400 undecodable, 413 too large, 429 with Retry-After when the pipeline\nis full (Prometheus retries), 503 while the node shuts down."
+    },
+    "PrometheusScrapeSource": {
+      "type": "object",
+      "properties": {
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "targets are the URLs to scrape, for example http://app:9100/metrics."
+        },
+        "interval": {
+          "type": "string",
+          "description": "interval is the time between scrapes (default 15 s)."
+        },
+        "timeout": {
+          "type": "string",
+          "description": "timeout bounds one fetch (default 10 s, never above the interval)."
+        },
+        "maxBodyBytes": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_body_bytes limits one response (default 16 MiB); a larger one fails the scrape."
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "labels are added to every sample of this source (for example the environment)."
+        }
+      },
+      "description": "PrometheusScrapeSource fetches each target's metrics (Prometheus text exposition format) every\n`interval` and delivers one metric event per sample: name, kind (counter or gauge, from the\n`# TYPE` line; untyped samples are gauges), value, timestamp (the sample's own or the scrape\ntime) and the sample's labels as attributes. Histograms and summaries arrive as their series\n(`_bucket` with `le`, `_sum`, `_count`). Each scrape adds the attribute `server.address` (the\ntarget's host:port) and the labels in `labels`. A failed scrape is counted and retried at the\nnext interval; targets are scraped one after another so one slow target delays only the next\nround. Metric events can only go to sinks that carry metrics (see the sink list)."
+    },
+    "RawFormat": {
+      "type": "object",
+      "description": "RawFormat keeps the record text as the body."
+    },
+    "RetryPolicy": {
+      "type": "object",
+      "properties": {
+        "initialBackoff": {
+          "type": "string",
+          "description": "initial_backoff is the base delay (default 100 ms)."
+        },
+        "maxBackoff": {
+          "type": "string",
+          "description": "max_backoff caps the delay (default 30 s)."
+        },
+        "maxAttempts": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_attempts is the total number of tries, including the first (default 5)."
+        }
+      },
+      "description": "RetryPolicy is exponential backoff with full jitter: attempt n waits a random time in\n[0, min(max_backoff, initial_backoff * 2^n)]. Only transient failures are retried."
+    },
+    "Route": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "source is the id of the source."
+        },
+        "pipeline": {
+          "type": "string",
+          "description": "pipeline is the id of the pipeline."
+        },
+        "filter": {
+          "type": "string",
+          "description": "filter is an optional VRL boolean expression; empty matches every event."
+        }
+      },
+      "description": "Route sends events from a source to a pipeline."
+    },
+    "SampleTransform": {
+      "type": "object",
+      "properties": {
+        "rate": {
+          "type": "integer",
+          "format": "int64",
+          "description": "rate N keeps 1 in N events; 1 keeps all."
+        },
+        "keyField": {
+          "type": "string",
+          "description": "key_field is `body`, `severity_text` or `attributes.\u003cname\u003e`; empty means no key."
+        }
+      },
+      "description": "SampleTransform keeps one event in every `rate` and drops the rest (counted as dropped with\nreason filtered). Without `key_field` every rate-th event passes, which is deterministic and\nneeds one counter. With it, the decision depends on the field's value alone, so all events with\nthe same value (for example one user or one trace) are kept or dropped together; an event\nwithout the field falls back to the counter."
+    },
+    "Sink": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "id is unique within the config."
+        },
+        "retry": {
+          "$ref": "#/definitions/RetryPolicy",
+          "description": "retry controls redelivery of a failed batch (defaults apply when unset)."
+        },
+        "deadLetterPath": {
+          "type": "string",
+          "description": "dead_letter_path receives batches that could not be delivered, as NDJSON with the reason.\nEmpty means undeliverable batches are counted as dropped (sink_failed)."
+        },
+        "queuePath": {
+          "type": "string",
+          "description": "queue_path makes the sink's queue durable: batches are written to a SQLite file here before\nthey are acknowledged downstream and survive a crash or restart (at-least-once delivery).\nEmpty means an in-memory queue, lost on exit."
+        },
+        "maxQueuedBatches": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_queued_batches bounds a durable queue; when full, the sink stops accepting and pressure\npropagates to the source (default 10000). Ignored for in-memory queues, which are bounded by\nthe node's in-flight window."
+        },
+        "circuitBreaker": {
+          "$ref": "#/definitions/CircuitBreaker",
+          "description": "circuit_breaker stops calling a failing destination for a while instead of timing out on\nevery batch; the queue keeps the batches. Unset means the defaults below."
+        },
+        "batching": {
+          "$ref": "#/definitions/Batching",
+          "description": "batching merges small batches into larger writes before this sink (same source and resource\nonly), which object stores and databases need. Unset means batches pass through as they are.\nOpen batches are flushed at shutdown and reload, so a long max_delay delays a drain at most\nthat long. These events are not durable until flushed into the queue."
+        },
+        "file": {
+          "$ref": "#/definitions/FileSink",
+          "description": "file writes newline-delimited JSON."
+        },
+        "otlpGrpc": {
+          "$ref": "#/definitions/OtlpGrpcSink",
+          "description": "otlp_grpc sends OTLP logs to another receiver."
+        },
+        "objectStore": {
+          "$ref": "#/definitions/ObjectStoreSink",
+          "description": "object_store writes Parquet files to an object store (S3, GCS, Azure, or a local path)."
+        },
+        "actor": {
+          "$ref": "#/definitions/ActorSink",
+          "description": "actor sends EventBatches to an actor source on a peer."
+        },
+        "http": {
+          "$ref": "#/definitions/HttpSink",
+          "description": "http posts batches to an HTTP endpoint in one of several wire formats."
+        },
+        "syslog": {
+          "$ref": "#/definitions/SyslogSink",
+          "description": "syslog forwards log events as RFC 5424 messages."
+        }
+      },
+      "description": "Sink delivers EventBatches."
+    },
+    "Source": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "id is unique within the config."
+        },
+        "otlpGrpc": {
+          "$ref": "#/definitions/OtlpGrpcSource",
+          "description": "otlp_grpc receives OTLP logs over gRPC."
+        },
+        "actor": {
+          "$ref": "#/definitions/ActorSource",
+          "description": "actor receives EventBatches sent by a peer's actor sink, as an actor named after the source id."
+        },
+        "http": {
+          "$ref": "#/definitions/HttpSource",
+          "description": "http receives JSON events over HTTP (POST /v1/events)."
+        },
+        "syslog": {
+          "$ref": "#/definitions/SyslogSource",
+          "description": "syslog receives RFC 5424 and RFC 3164 messages over TCP or UDP."
+        },
+        "fileTail": {
+          "$ref": "#/definitions/FileTailSource",
+          "description": "file_tail follows log files and delivers each new line as an event."
+        },
+        "tcp": {
+          "$ref": "#/definitions/TcpSource",
+          "description": "tcp receives a byte stream and cuts it into events with an event breaker."
+        },
+        "udp": {
+          "$ref": "#/definitions/UdpSource",
+          "description": "udp receives datagrams and cuts each into events with an event breaker."
+        },
+        "prometheusScrape": {
+          "$ref": "#/definitions/PrometheusScrapeSource",
+          "description": "prometheus_scrape pulls metrics from Prometheus exposition endpoints on a schedule."
+        },
+        "statsd": {
+          "$ref": "#/definitions/StatsdSource",
+          "description": "statsd receives StatsD and DogStatsD metrics over UDP."
+        },
+        "prometheusRemoteWrite": {
+          "$ref": "#/definitions/PrometheusRemoteWriteSource",
+          "description": "prometheus_remote_write receives Prometheus remote-write pushes."
+        },
+        "hostMetrics": {
+          "$ref": "#/definitions/HostMetricsSource",
+          "description": "host_metrics reports this host's CPU, memory, file system and network metrics."
+        },
+        "kubernetesLogs": {
+          "$ref": "#/definitions/KubernetesLogsSource",
+          "description": "kubernetes_logs follows the logs of the pods that run on this node."
+        },
+        "kubernetesEvents": {
+          "$ref": "#/definitions/KubernetesEventsSource",
+          "description": "kubernetes_events reports the cluster's events (warnings, evictions, scheduling failures)."
+        },
+        "kubernetesMetrics": {
+          "$ref": "#/definitions/KubernetesMetricsSource",
+          "description": "kubernetes_metrics reports node and pod CPU and memory from the kubelet."
+        },
+        "objectStore": {
+          "$ref": "#/definitions/ObjectStoreSource",
+          "description": "object_store replays or collects objects from an object store prefix."
+        }
+      },
+      "description": "Source receives data and emits EventBatches."
+    },
+    "StartPosition": {
+      "type": "string",
+      "enum": [
+        "START_POSITION_UNSPECIFIED",
+        "START_POSITION_BEGINNING",
+        "START_POSITION_END"
+      ],
+      "default": "START_POSITION_UNSPECIFIED",
+      "description": "StartPosition says where to begin a file seen for the first time at node start.\n\n - START_POSITION_UNSPECIFIED: START_POSITION_UNSPECIFIED is treated as BEGINNING.\n - START_POSITION_BEGINNING: START_POSITION_BEGINNING reads existing content.\n - START_POSITION_END: START_POSITION_END skips existing content and delivers only what is appended."
+    },
+    "StatsdSource": {
+      "type": "object",
+      "properties": {
+        "listen": {
+          "type": "string",
+          "description": "listen is the UDP bind address, for example 0.0.0.0:8125."
+        },
+        "maxPacketBytes": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_packet_bytes limits one datagram (default 8 KiB); a longer datagram is cut by the socket."
+        }
+      },
+      "description": "StatsdSource receives StatsD datagrams (`name:value|type[|@rate][|#tag:value,...]`, several\nlines per datagram allowed) and delivers one metric event per line. Types: `c` counter (value\ndivided by the sample rate), `g` gauge, `ms` and `h` one gauge sample per observation (unit\n`ms` for timers). Tags become attributes (a bare tag has the value `true`). A line of another\ntype, or one that does not parse, is counted as dropped with reason invalid. UDP cannot push\nback: a datagram refused by a full pipeline is counted as dropped with reason overflow."
+    },
+    "Status": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/Any"
+          }
+        }
+      }
+    },
+    "SuppressTransform": {
+      "type": "object",
+      "properties": {
+        "keyField": {
+          "type": "string",
+          "description": "key_field is `body`, `severity_text` or `attributes.\u003cname\u003e`."
+        },
+        "window": {
+          "type": "string",
+          "description": "window is how long repeats are suppressed."
+        },
+        "maxKeys": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_keys bounds the table (default 100000)."
+        }
+      },
+      "description": "SuppressTransform passes the first event of each key and drops later ones with the same key\nuntil `window` has passed since the one that passed (counted as dropped, reason filtered). Time\nis the event's own time (observed time, else event time), so the result does not depend on when\nthe node runs; an event with neither time, or without the key field, always passes. The table\nof keys is bounded by `max_keys`: when it is full, keys older than the window are forgotten\nfirst and, if it is still full, all of them; forgotten keys let a repeat through."
+    },
+    "SyslogSink": {
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "description": "endpoint is host:port of the receiver."
+        },
+        "transport": {
+          "$ref": "#/definitions/SyslogSink.Transport",
+          "description": "transport selects TCP (default) or UDP."
+        },
+        "facility": {
+          "type": "integer",
+          "format": "int64",
+          "description": "facility is the syslog facility number (default 1, user-level messages)."
+        },
+        "appName": {
+          "type": "string",
+          "description": "app_name is the APP-NAME field (default \"tributary\")."
+        }
+      },
+      "description": "SyslogSink sends each log event as one RFC 5424 message: PRI from `facility` and the event\nseverity, the event time, `host.name` (or \"-\"), `app_name`, the body as the message, and the\nattributes as structured data. Over TCP the messages are octet-counted (RFC 6587) on a\nconnection that is reopened after a failure; a batch interrupted by a failure is resent whole\n(at-least-once). Plain TCP and UDP only: put a local forwarder in front for TLS. It carries\nlog events only; a batch with metric events is refused permanently."
+    },
+    "SyslogSink.Transport": {
+      "type": "string",
+      "enum": [
+        "TRANSPORT_UNSPECIFIED",
+        "TRANSPORT_TCP",
+        "TRANSPORT_UDP"
+      ],
+      "default": "TRANSPORT_UNSPECIFIED",
+      "description": "Transport is the socket type.\n\n - TRANSPORT_UNSPECIFIED: TRANSPORT_UNSPECIFIED is treated as TCP.\n - TRANSPORT_TCP: TRANSPORT_TCP keeps one connection and octet-counts each message.\n - TRANSPORT_UDP: TRANSPORT_UDP sends one datagram per message (no delivery guarantee from the network)."
+    },
+    "SyslogSource": {
+      "type": "object",
+      "properties": {
+        "listen": {
+          "type": "string",
+          "description": "listen is the bind address, for example 0.0.0.0:514."
+        },
+        "transport": {
+          "$ref": "#/definitions/SyslogSource.Transport",
+          "description": "transport selects TCP (default) or UDP."
+        },
+        "maxMessageBytes": {
+          "type": "integer",
+          "format": "int64",
+          "description": "max_message_bytes limits one message (default 64 KiB); a longer TCP message ends the\nconnection and a longer datagram is truncated by the socket."
+        }
+      },
+      "description": "SyslogSource receives syslog messages (RFC 5424, falling back to RFC 3164) on one socket. Over\nTCP a message ends at a newline, or is prefixed by its length (RFC 6587 octet counting); over\nUDP each datagram is one message. Use two sources for both transports."
+    },
+    "SyslogSource.Transport": {
+      "type": "string",
+      "enum": [
+        "TRANSPORT_UNSPECIFIED",
+        "TRANSPORT_TCP",
+        "TRANSPORT_UDP"
+      ],
+      "default": "TRANSPORT_UNSPECIFIED",
+      "description": "Transport is the socket type.\n\n - TRANSPORT_UNSPECIFIED: TRANSPORT_UNSPECIFIED is treated as TCP.\n - TRANSPORT_TCP: TRANSPORT_TCP listens for TCP connections.\n - TRANSPORT_UDP: TRANSPORT_UDP listens for datagrams."
+    },
+    "TcpSource": {
+      "type": "object",
+      "properties": {
+        "listen": {
+          "type": "string",
+          "description": "listen is the bind address, for example 0.0.0.0:5140."
+        },
+        "breaker": {
+          "$ref": "#/definitions/EventBreaker",
+          "description": "breaker cuts the stream into events (default: one event per line)."
+        }
+      },
+      "description": "TcpSource accepts connections and cuts each connection's byte stream into events. A full\npipeline stops reading the connection, so the sender's TCP window fills (backpressure). A\nrecord that is still open when the connection closes is delivered. Use the json format for\nnewline-delimited JSON."
+    },
+    "Transform": {
+      "type": "object",
+      "properties": {
+        "vrl": {
+          "$ref": "#/definitions/VrlTransform",
+          "description": "vrl runs a Vector Remap Language program."
+        },
+        "sample": {
+          "$ref": "#/definitions/SampleTransform",
+          "description": "sample keeps one event in every `rate`."
+        },
+        "suppress": {
+          "$ref": "#/definitions/SuppressTransform",
+          "description": "suppress drops repeats of the same key inside a time window."
+        },
+        "lookup": {
+          "$ref": "#/definitions/LookupTransform",
+          "description": "lookup adds fields from a CSV table to events whose key is in it."
+        },
+        "aggregate": {
+          "$ref": "#/definitions/AggregateTransform",
+          "description": "aggregate rolls events up into one metric per group and time window."
+        }
+      },
+      "description": "Transform changes or filters events."
+    },
+    "UdpSource": {
+      "type": "object",
+      "properties": {
+        "listen": {
+          "type": "string",
+          "description": "listen is the bind address, for example 0.0.0.0:5140."
+        },
+        "breaker": {
+          "$ref": "#/definitions/EventBreaker",
+          "description": "breaker cuts each datagram into events (default: one event per line)."
+        }
+      },
+      "description": "UdpSource receives datagrams; each datagram is cut into events on its own, so a record never\nspans two datagrams. UDP cannot push back: a datagram refused by a full pipeline is counted as\ndropped with reason overflow."
+    },
+    "VrlTransform": {
+      "type": "object",
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "source is the VRL program text."
+        }
+      },
+      "description": "VrlTransform is a VRL program. It is compiled at config load; a program that does\nnot compile rejects the whole config. Assigning `.` modifies the event; `abort` drops it."
+    },
+    "v1.JsonFormat": {
+      "type": "object",
+      "description": "JsonFormat parses the record as JSON."
+    }
+  }
+}

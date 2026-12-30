@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.fleet.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "plexspaces/v1/security/access.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Fleet Admin API"
+    version: "1.0"
+    description: "Nodes, enrollment tokens, software releases, config fragments, groups and jobs of a tenant. Every call carries a PlexSpaces bearer token (`Authorization: Bearer <JWT>`) whose roles must allow the method: viewer reads, operator also changes fleet state, admin (tenant admin) also reads the audit trail. Mutations are audit-logged."
+  }
+  schemes: HTTPS
+  consumes: "application/json"
+  produces: "application/json"
+};
+
+// Node is an enrolled node. Resource name: tenants/{tenant}/nodes/{node}.
+message Node {
+  option (google.api.resource) = {
+    type: "tributary.dev/Node"
+    pattern: "tenants/{tenant}/nodes/{node}"
+  };
+  // name is the resource name; the last segment is the node id.
+  string name = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.max_len = 512
+  ];
+  // labels were assigned at enrollment and are the only labels group selectors see.
+  map<string, string> labels = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).map.max_pairs = 64
+  ];
+  // enroll_time is when the node enrolled.
+  google.protobuf.Timestamp enroll_time = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // revoked is true once an operator revoked the node; its requests are refused.
+  bool revoked = 4 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// ListNodesRequest is the request for ListNodes.
+message ListNodesRequest {
+  // parent is the tenant.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // page_size is the maximum number of items (default 100, max 1000).
+  int32 page_size = 2 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 1000
+  }];
+  // page_token continues a previous listing.
+  string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+}
+
+// ListNodesResponse is the response for ListNodes.
+message ListNodesResponse {
+  // nodes is one page.
+  repeated Node nodes = 1 [(buf.validate.field).repeated.max_items = 1000];
+  // next_page_token is empty on the last page.
+  string next_page_token = 2 [(buf.validate.field).string.max_len = 1024];
+}
+
+// RevokeNodeRequest is the request for RevokeNode.
+message RevokeNodeRequest {
+  // name is the node resource name.
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {type: "tributary.dev/Node"},
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/nodes/.{1,256}$"
+  ];
+}
+
+// NodeService lists and revokes enrolled nodes.
+service NodeService {
+  option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_tag) = {description: "Enrolled nodes"};
+
+  // List nodes.
+  rpc ListNodes(ListNodesRequest) returns (ListNodesResponse) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{parent=tenants/*}/nodes"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List nodes"
+      description: "Lists the enrolled nodes of a tenant with their labels. Needs the viewer role."
+      tags: "Nodes"
+    };
+  }
+  // Revoke a node.
+  rpc RevokeNode(RevokeNodeRequest) returns (Node) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {
+      post: "/v1/{name=tenants/*/nodes/*}/revoke"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Revoke a node"
+      description: "Refuses the node's requests from then on (within the credential cache window). Needs the operator role."
+      tags: "Nodes"
+    };
+  }
+}
+
+// IssuedEnrollmentToken is returned once, when the token is created; only its hash is kept.
+message IssuedEnrollmentToken {
+  // name is the token resource name: tenants/{tenant}/enrollmentTokens/{id}.
+  string name = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.max_len = 512
+  ];
+  // token is `<id>.<secret>`, given to the node once with `run --enroll-token`.
+  string token = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.max_len = 256
+  ];
+  // expire_time is when the token stops working.
+  google.protobuf.Timestamp expire_time = 3 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// CreateEnrollmentTokenRequest is the request for CreateEnrollmentToken.
+message CreateEnrollmentTokenRequest {
+  // parent is the tenant.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // labels are given to the node that enrolls with the token.
+  map<string, string> labels = 2 [(buf.validate.field).map = {
+    max_pairs: 64
+    keys: {
+      string: {
+        min_len: 1
+        max_len: 63
+      }
+    }
+    values: {
+      string: {max_len: 253}
+    }
+  }];
+  // ttl is how long the token can be redeemed (default 24h, max 30d).
+  google.protobuf.Duration ttl = 3 [(buf.validate.field).duration = {
+    gte: {}
+    lte: {seconds: 2592000}
+  }];
+  // max_uses is how many distinct nodes may enroll with the token (for pods created from one
+  // manifest); 0 means one. Each node still receives its own secret.
+  uint32 max_uses = 4 [(buf.validate.field).uint32.lte = 100000];
+}
+
+// EnrollmentTokenService creates enrollment tokens.
+service EnrollmentTokenService {
+  option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_tag) = {description: "Enrollment tokens"};
+
+  // Create an enrollment token.
+  rpc CreateEnrollmentToken(CreateEnrollmentTokenRequest) returns (IssuedEnrollmentToken) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {
+      post: "/v1/{parent=tenants/*}/enrollmentTokens"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Create an enrollment token"
+      description: "Creates a one-time token; the secret is shown only in this response. The node that redeems it receives the labels. Needs the operator role."
+      tags: "Enrollment"
+    };
+  }
+}
+
+// SoftwareRelease is a registered, signed software version. It is immutable.
+// Resource name: tenants/{tenant}/softwareReleases/{version}.
+message SoftwareRelease {
+  option (google.api.resource) = {
+    type: "tributary.dev/SoftwareRelease"
+    pattern: "tenants/{tenant}/softwareReleases/{software_release}"
+  };
+  // name is the resource name; the last segment is the version.
+  string name = 1 [
+    (google.api.field_behavior) = IMMUTABLE,
+    (buf.validate.field).string.max_len = 512
+  ];
+  // artifact_uri is the object-store URL nodes download from (file://, s3://, gs://, az://).
+  string artifact_uri = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string = {
+      min_len: 1
+      max_len: 4096
+    }
+  ];
+  // sha256 is the artifact digest (hex).
+  string sha256 = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[0-9a-f]{64}$"
+  ];
+  // signature is the Ed25519 signature over the hex text of sha256, made client side so the
+  // control plane never holds the release key.
+  bytes signature = 4 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).bytes = {
+      min_len: 1
+      max_len: 4096
+    }
+  ];
+  // health_deadline is how long a node has to confirm the new version before it reverts.
+  google.protobuf.Duration health_deadline = 5 [(buf.validate.field).duration = {
+    gt: {}
+    lte: {seconds: 3600}
+  }];
+}
+
+// CreateSoftwareReleaseRequest is the request for CreateSoftwareRelease.
+message CreateSoftwareReleaseRequest {
+  // parent is the tenant.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // software_release_id is the version, such as 1.4.0.
+  string software_release_id = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$"
+  ];
+  // software_release is the release to register.
+  SoftwareRelease software_release = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+}
+
+// GetSoftwareReleaseRequest is the request for GetSoftwareRelease.
+message GetSoftwareReleaseRequest {
+  // name is the resource name.
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {type: "tributary.dev/SoftwareRelease"},
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/softwareReleases/[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$"
+  ];
+}
+
+// ListSoftwareReleasesRequest is the request for ListSoftwareReleases.
+message ListSoftwareReleasesRequest {
+  // parent is the tenant.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // page_size is the maximum number of items (default 100, max 1000).
+  int32 page_size = 2 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 1000
+  }];
+  // page_token continues a previous listing.
+  string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+}
+
+// ListSoftwareReleasesResponse is the response for ListSoftwareReleases.
+message ListSoftwareReleasesResponse {
+  // software_releases is one page.
+  repeated SoftwareRelease software_releases = 1 [(buf.validate.field).repeated.max_items = 1000];
+  // next_page_token is empty on the last page.
+  string next_page_token = 2 [(buf.validate.field).string.max_len = 1024];
+}
+
+// SoftwareReleaseService registers and reads signed software releases.
+service SoftwareReleaseService {
+  option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_tag) = {description: "Signed software releases"};
+
+  // Register a software release.
+  rpc CreateSoftwareRelease(CreateSoftwareReleaseRequest) returns (SoftwareRelease) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {
+      post: "/v1/{parent=tenants/*}/softwareReleases"
+      body: "software_release"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Register a software release"
+      description: "Stores a release that was signed by the caller. A version can be registered once. Needs the operator role."
+      tags: "Software"
+    };
+  }
+  // Get a software release.
+  rpc GetSoftwareRelease(GetSoftwareReleaseRequest) returns (SoftwareRelease) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{name=tenants/*/softwareReleases/*}"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get a software release"
+      description: "Returns one registered release. Needs the viewer role."
+      tags: "Software"
+    };
+  }
+  // List software releases.
+  rpc ListSoftwareReleases(ListSoftwareReleasesRequest) returns (ListSoftwareReleasesResponse) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{parent=tenants/*}/softwareReleases"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List software releases"
+      description: "Lists the registered releases of a tenant. Needs the viewer role."
+      tags: "Software"
+    };
+  }
+}
+
+// AuditEntry records one mutation made through the admin API. Persisted contract, kept in the
+// control-plane store; not an HTTP endpoint.
+message AuditEntry {
+  // id is the entry ULID, which sorts by time.
+  string id = 1 [(buf.validate.field).string.pattern = "^[0-9A-HJKMNP-TV-Z]{26}$"];
+  // time is when the call was handled.
+  google.protobuf.Timestamp time = 2 [(buf.validate.field).required = true];
+  // caller is the verified user id of the token that made the call.
+  string caller = 3 [(buf.validate.field).string.max_len = 256];
+  // method is the full gRPC method name.
+  string method = 4 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 256
+  }];
+  // resource is the resource name the call acted on.
+  string resource = 5 [(buf.validate.field).string.max_len = 512];
+  reserved 6, 7;
+}
+
+// ListAuditEntriesRequest is the request for ListAuditEntries.
+message ListAuditEntriesRequest {
+  // parent is the tenant.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // page_size is the maximum number of items (default 100, max 1000).
+  int32 page_size = 2 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 1000
+  }];
+  // page_token continues a previous listing.
+  string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+}
+
+// ListAuditEntriesResponse is the response for ListAuditEntries.
+message ListAuditEntriesResponse {
+  // entries is one page, oldest first.
+  repeated AuditEntry entries = 1 [(buf.validate.field).repeated.max_items = 1000];
+  // next_page_token is empty on the last page.
+  string next_page_token = 2 [(buf.validate.field).string.max_len = 1024];
+}
+
+// AuditService reads the audit trail of admin calls; it needs the tenant admin.
+service AuditService {
+  option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_tag) = {description: "Audit trail"};
+
+  // List audit entries.
+  rpc ListAuditEntries(ListAuditEntriesRequest) returns (ListAuditEntriesResponse) {
+    option (plexspaces.security.v1.access) = {user: USER_ACCESS_TENANT_ADMIN};
+    option (google.api.http) = {get: "/v1/{parent=tenants/*}/auditEntries"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List audit entries"
+      description: "Lists mutations and refused calls, oldest first. Needs the admin role."
+      tags: "Audit"
+    };
+  }
+}

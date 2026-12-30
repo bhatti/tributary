@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.fleet.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/field_behavior.proto";
+import "google/api/resource.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "plexspaces/v1/security/access.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+import "tributary/v1/fleet/admin.proto";
+import "tributary/v1/fleet/group.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Fleet Jobs API"
+    version: "1.0"
+    description: "One-shot jobs (restart, drain) on the nodes a selector picks. Each selected node gets the job once, through the same slot limits as a rollout."
+  }
+  schemes: HTTPS
+  consumes: "application/json"
+  produces: "application/json"
+};
+
+// RestartSpec drains the node and exits with the restart code so its supervisor starts it again.
+message RestartSpec {}
+
+// DrainSpec flushes the node and stops it for good (exit 0).
+message DrainSpec {
+  // timeout bounds the flush; empty means 30 seconds.
+  google.protobuf.Duration timeout = 1 [(buf.validate.field).duration = {
+    gte: {}
+    lte: {seconds: 3600}
+  }];
+}
+
+// CollectDiagnosticsSpec makes each node report a snapshot of its own metrics (Prometheus text, at most 64 KiB), read with ListJobResults.
+message CollectDiagnosticsSpec {}
+
+// PreviewFleetSpec runs on the control plane, not on nodes: it composes the config every enrolled
+// node would get from the current groups and reports, per node, the groups matched or why
+// composition fails (conflicts, unknown versions). Facts are not known for nodes that never
+// reported them, so selectors on facts do not match. The result is read with ListJobResults
+// (node "leader", text output, at most 64 KiB). Use it before applying a group.
+message PreviewFleetSpec {}
+
+// PruneJobsSpec runs on the control plane: it deletes jobs that are no longer running (completed,
+// cancelled or expired) once `retention` has passed since they ended, with their per-node state,
+// results and leases. Running jobs and the prune job itself are never touched. The result is the
+// number of jobs removed.
+message PruneJobsSpec {
+  // retention is how long a finished job is kept; empty means 7 days.
+  google.protobuf.Duration retention = 1 [(buf.validate.field).duration = {
+    gte: {}
+    lte: {seconds: 31536000}
+  }];
+}
+
+// JobState is where a job is in its life.
+enum JobState {
+  // JOB_STATE_UNSPECIFIED is never returned.
+  JOB_STATE_UNSPECIFIED = 0;
+  // JOB_STATE_RUNNING means some selected node has not finished and the job has not expired.
+  JOB_STATE_RUNNING = 1;
+  // JOB_STATE_COMPLETED means every node that checked in finished.
+  JOB_STATE_COMPLETED = 2;
+  // JOB_STATE_EXPIRED means the job reached its expire_time with work outstanding.
+  JOB_STATE_EXPIRED = 3;
+  // JOB_STATE_CANCELLED means an operator cancelled the job; nothing new is granted.
+  JOB_STATE_CANCELLED = 4;
+}
+
+// Job is one unit of asynchronous work: an action on every node a selector picks. The spec arm
+// names the action; adding a kind means adding an arm here and registering its handler. It is immutable once created and
+// applies for 24 hours. Resource name: tenants/{tenant}/jobs/{job} (ULID).
+message Job {
+  option (google.api.resource) = {
+    type: "tributary.dev/Job"
+    pattern: "tenants/{tenant}/jobs/{job}"
+  };
+  // name is the resource name.
+  string name = 1 [
+    (google.api.field_behavior) = IDENTIFIER,
+    (buf.validate.field).string.max_len = 512
+  ];
+  // spec is what to do; exactly one arm.
+  oneof spec {
+    // restart restarts each selected node.
+    RestartSpec restart = 20;
+    // drain stops each selected node for good.
+    DrainSpec drain = 21;
+    // collect_diagnostics returns each node's metrics snapshot.
+    CollectDiagnosticsSpec collect_diagnostics = 22;
+    // preview_fleet runs on the control plane (no selector); see PreviewFleetSpec.
+    PreviewFleetSpec preview_fleet = 23;
+    // prune_jobs runs on the control plane (no selector); see PruneJobsSpec.
+    PruneJobsSpec prune_jobs = 24;
+  }
+  // selector picks the nodes (by enrollment labels and facts); an empty selector picks every node.
+  NodeSelector selector = 3;
+  reserved 2, 4;
+  reserved "kind", "drain_timeout";
+  // max_concurrent is how many nodes act at once (default 1).
+  uint32 max_concurrent = 5 [(buf.validate.field).uint32.lte = 10000];
+  // create_time is when the job was created.
+  google.protobuf.Timestamp create_time = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // pending is the number of selected nodes that have not acted yet.
+  uint32 pending = 7 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // granted is the number of nodes told to act and not yet reported.
+  uint32 granted = 8 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // completed is the number of nodes that acted.
+  uint32 completed = 9 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // failed is the number of nodes that could not act.
+  uint32 failed = 10 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // unreached is the number of enrolled nodes the selector matches (by labels) that have never checked in for this job.
+  uint32 unreached = 14 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // max_attempts is how many times one node (or the control-plane run) may try the job, counting grants that lapse and runs that fail; retries back off (default 3). `RetryJob` starts a fresh set.
+  uint32 max_attempts = 15 [(buf.validate.field).uint32.lte = 100];
+  // ttl is how long the job keeps applying after creation (default 24h, at most 7d). Nodes that
+  // check in later than that never receive it.
+  google.protobuf.Duration ttl = 11 [(buf.validate.field).duration = {
+    gte: {}
+    lte: {seconds: 604800}
+  }];
+  // expire_time is create_time plus ttl.
+  google.protobuf.Timestamp expire_time = 12 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // state is derived from the counts, the clock and cancellation.
+  JobState state = 13 [(google.api.field_behavior) = OUTPUT_ONLY];
+}
+
+// CreateJobRequest is the request for CreateJob.
+message CreateJobRequest {
+  // parent is the tenant.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // job is what to do.
+  Job job = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // request_id makes the call idempotent (AIP-155): a retry with the same id returns the first job instead of creating another. A ULID.
+  string request_id = 3 [(buf.validate.field).string.pattern = "^([0-9A-HJKMNP-TV-Z]{26})?$"];
+}
+
+// GetJobRequest is the request for GetJob.
+message GetJobRequest {
+  // name is the resource name.
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {type: "tributary.dev/Job"},
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/jobs/[0-9A-HJKMNP-TV-Z]{26}$"
+  ];
+}
+
+// ListJobsRequest is the request for ListJobs.
+message ListJobsRequest {
+  // parent is the tenant.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // page_size is the maximum number of items (default 100, max 1000).
+  int32 page_size = 2 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 1000
+  }];
+  // page_token continues a previous listing.
+  string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+}
+
+// ListJobsResponse is the response for ListJobs.
+message ListJobsResponse {
+  // jobs is one page, oldest first.
+  repeated Job jobs = 1 [(buf.validate.field).repeated.max_items = 1000];
+  // next_page_token is empty on the last page.
+  string next_page_token = 2 [(buf.validate.field).string.max_len = 1024];
+}
+
+// JobResult is what one node reported for a job. Resource name:
+// tenants/{tenant}/jobs/{job}/results/{node}.
+message JobResult {
+  option (google.api.resource) = {
+    type: "tributary.dev/JobResult"
+    pattern: "tenants/{tenant}/jobs/{job}/results/{node}"
+  };
+  // name is the resource name.
+  string name = 1 [
+    (google.api.field_behavior) = IDENTIFIER,
+    (buf.validate.field).string.max_len = 512
+  ];
+  // node_id is the reporting node.
+  string node_id = 2 [(buf.validate.field).string.max_len = 63];
+  // succeeded is whether the node completed the job.
+  bool succeeded = 3;
+  // detail is a short reason when it did not succeed.
+  string detail = 4 [(buf.validate.field).string.max_len = 1024];
+  // output is the node's result data, such as a diagnostics snapshot.
+  bytes output = 5 [(buf.validate.field).bytes.max_len = 65536];
+  // finish_time is when the leader recorded the result.
+  google.protobuf.Timestamp finish_time = 6;
+}
+
+// ListJobResultsRequest is the request for ListJobResults.
+message ListJobResultsRequest {
+  // parent is the job.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {type: "tributary.dev/Job"},
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/jobs/[0-9A-HJKMNP-TV-Z]{26}$"
+  ];
+  // page_size is the maximum number of items (default 100, max 1000).
+  int32 page_size = 2 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 1000
+  }];
+  // page_token continues a previous listing.
+  string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+}
+
+// ListJobResultsResponse is the response for ListJobResults.
+message ListJobResultsResponse {
+  // results is one page, by node id.
+  repeated JobResult results = 1 [(buf.validate.field).repeated.max_items = 1000];
+  // next_page_token is empty on the last page.
+  string next_page_token = 2 [(buf.validate.field).string.max_len = 1024];
+}
+
+// CancelJobRequest is the request for CancelJob.
+message CancelJobRequest {
+  // name is the resource name.
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {type: "tributary.dev/Job"},
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/jobs/[0-9A-HJKMNP-TV-Z]{26}$"
+  ];
+}
+
+// RetryJobRequest asks for a second go at the nodes (or the control-plane run) that failed.
+message RetryJobRequest {
+  // name is the resource name.
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {type: "tributary.dev/Job"},
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/jobs/[0-9A-HJKMNP-TV-Z]{26}$"
+  ];
+}
+
+// JobService creates and reads jobs: asynchronous work on nodes or on the control plane.
+service JobService {
+  option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_tag) = {description: "Jobs"};
+
+  // Create a job.
+  rpc CreateJob(CreateJobRequest) returns (Job) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {
+      post: "/v1/{parent=tenants/*}/jobs"
+      body: "job"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Create a job"
+      description: "Restarts or drains the nodes a selector picks, a few at a time. Needs the operator role."
+      tags: "Jobs"
+    };
+  }
+  // Get a job.
+  rpc GetJob(GetJobRequest) returns (Job) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{name=tenants/*/jobs/*}"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get a job"
+      description: "Returns the job with how many nodes are pending, granted, completed or failed. Needs the viewer role."
+      tags: "Jobs"
+    };
+  }
+  // List jobs.
+  rpc ListJobs(ListJobsRequest) returns (ListJobsResponse) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{parent=tenants/*}/jobs"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List jobs"
+      description: "Lists the jobs of a tenant, oldest first. Needs the viewer role."
+      tags: "Jobs"
+    };
+  }
+  // Cancel a job.
+  rpc CancelJob(CancelJobRequest) returns (Job) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {
+      post: "/v1/{name=tenants/*/jobs/*}/cancel"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Cancel a job"
+      description: "Stops granting the job to more nodes; nodes already told to act finish. Needs the operator role."
+      tags: "Jobs"
+    };
+  }
+  // Retry the failed part of a job.
+  rpc RetryJob(RetryJobRequest) returns (Job) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {
+      post: "/v1/{name=tenants/*/jobs/*}/retry"
+      body: "*"
+    };
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Retry a job"
+      description: "Gives every failed node (or a failed control-plane run) a fresh set of attempts; completed nodes are not run again. Not allowed for a cancelled job; an expired job is refused. Needs the operator role."
+      tags: "Jobs"
+    };
+  }
+  // List the results nodes reported for a job.
+  rpc ListJobResults(ListJobResultsRequest) returns (ListJobResultsResponse) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{parent=tenants/*/jobs/*}/results"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List job results"
+      description: "Lists what each node reported for the job (success, detail and output), by node id. Needs the viewer role."
+      tags: "Jobs"
+    };
+  }
+}

@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Usage accounting as Prometheus recording rules (any Prometheus-compatible ruler). Totals per
+# source and sink over rolling periods, from the counters every node exports; counter resets from
+# restarts are handled by increase(). Bytes are the node's own encoding of accepted events, the
+# same measure for every protocol. Add a `tenant` label with target relabeling when one
+# Prometheus serves several tenants, and keep it in the `by (...)` lists below.
+# Every metric named here is checked against the source by `make check-observability`.
+groups:
+  - name: tributary-usage
+    interval: 5m
+    rules:
+      - record: tributary:source_bytes:increase1d
+        expr: sum by (stage) (increase(tributary_bytes_received_total{stage=~"source:.*"}[1d]))
+      - record: tributary:source_events:increase1d
+        expr: sum by (stage) (increase(tributary_events_received_total{stage=~"source:.*"}[1d]))
+      - record: tributary:sink_bytes:increase1d
+        expr: sum by (stage) (increase(tributary_bytes_sent_total{stage=~"sink:.*"}[1d]))
+      - record: tributary:sink_events:increase1d
+        expr: sum by (stage) (increase(tributary_events_sent_total{stage=~"sink:.*"}[1d]))
+      - record: tributary:dropped_events:increase1d
+        expr: sum by (stage, reason) (increase(tributary_events_dropped_total[1d]))
+      - record: tributary:source_bytes:increase30d
+        expr: sum by (stage) (increase(tributary_bytes_received_total{stage=~"source:.*"}[30d]))
+      - record: tributary:sink_bytes:increase30d
+        expr: sum by (stage) (increase(tributary_bytes_sent_total{stage=~"sink:.*"}[30d]))

@@ -1,0 +1,7 @@
+# A group: which workers (by label) run which fragments, and how a change rolls out.
+name: tenants/tributary/groups/edge
+selector: {matchLabels: {role: edge}}
+fragments:
+  - fragmentVersion: tenants/tributary/configFragments/base/versions/01ARZ3NDEKTSV4RRFFQ69G5FAV
+    params: {out: /var/lib/tributary/out.ndjson}
+rollout: {allAtOnce: {}}

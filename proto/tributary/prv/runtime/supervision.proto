@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.runtime.prv;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/duration.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Supervision"
+    version: "1.0"
+    description: "Kinds of supervised children and restart limits of the node's supervision tree. Internal contract, not an HTTP endpoint."
+  }
+};
+
+// ChildKind names a kind of long-lived component the node supervises. It is the closed set of
+// values of the `child_kind` metric label.
+enum ChildKind {
+  CHILD_KIND_UNSPECIFIED = 0;
+  // CHILD_KIND_PIPELINE is a pipeline stage actor.
+  CHILD_KIND_PIPELINE = 1;
+  // CHILD_KIND_SINK is the actor that accepts batches for one sink queue.
+  CHILD_KIND_SINK = 2;
+  // CHILD_KIND_RELAY is the actor that drains one sink queue into its sink and flushes open
+  // merged batches.
+  CHILD_KIND_RELAY = 3;
+  // CHILD_KIND_JOB_RUNNER is the control-plane job runner.
+  CHILD_KIND_JOB_RUNNER = 4;
+  // CHILD_KIND_SOURCE is a connector that receives events (HTTP, and later syslog and file tail).
+  CHILD_KIND_SOURCE = 5;
+  // CHILD_KIND_TICKER sends a pipeline its periodic flush tick (windowed aggregation).
+  CHILD_KIND_TICKER = 6;
+}
+
+// RestartIntensity bounds restarts of one child: more than `max_restarts` inside `within` makes
+// the supervisor give up and escalate to its parent, and finally to the process supervisor.
+message RestartIntensity {
+  // max_restarts is the number of restarts allowed inside `within`.
+  uint32 max_restarts = 1 [(buf.validate.field).uint32 = {
+    gte: 1
+    lte: 100
+  }];
+  // within is the sliding window the restarts are counted in.
+  google.protobuf.Duration within = 2 [(buf.validate.field).duration = {
+    gt: {seconds: 0}
+    lte: {seconds: 3600}
+  }];
+}

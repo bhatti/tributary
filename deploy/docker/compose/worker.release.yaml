@@ -1,0 +1,11 @@
+# Node settings of a worker. cluster_seed_nodes lets it send its node token to the leader over
+# plain HTTP; the node id is set per container with PLEXSPACES_NODE_ID.
+name: tributary
+version: 1.0.0
+node: {id: worker, listen_addr: "0.0.0.0:8000", cluster_seed_nodes: ["leader:8000"]}
+runtime:
+  db: {connection_string: "sqlite:///var/lib/tributary/node.db", auto_migrate: true}
+  security:
+    disable_auth: false
+    jwt: {private_key_file: /etc/tributary/jwt.pem}
+    allow_insecure_node_transport: true

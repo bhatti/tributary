@@ -1,0 +1,14 @@
+# Downstream node: receives from the edge and writes NDJSON.
+capabilities: [CAPABILITY_DATA]
+sources:
+  - id: otlp
+    otlpGrpc: {listen: "UPSTREAM"}
+sinks:
+  - id: file
+    file: {path: OUT_PATH}
+pipelines:
+  - id: pass
+    outputs: [{sink: file}]
+routes:
+  - {source: otlp, pipeline: pass}
+telemetry: {metricsListen: "127.0.0.1:0"}

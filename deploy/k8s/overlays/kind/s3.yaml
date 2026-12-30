@@ -1,0 +1,53 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Demo object store; not part of a real deployment.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: s3
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: s3}
+  template:
+    metadata:
+      labels: {app: s3}
+    spec:
+      containers:
+        - name: rustfs
+          image: rustfs/rustfs:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: RUSTFS_ACCESS_KEY, value: demo-access}
+            - {name: RUSTFS_SECRET_KEY, value: demo-secret-key}
+          ports: [{containerPort: 9000}]
+          readinessProbe: {tcpSocket: {port: 9000}}
+          volumeMounts: [{name: data, mountPath: /data}]
+      volumes:
+        - {name: data, emptyDir: {}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: s3
+spec:
+  selector: {app: s3}
+  ports: [{port: 9000}]
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: s3-bucket
+spec:
+  backoffLimit: 30
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: aws
+          image: amazon/aws-cli:latest
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: AWS_ACCESS_KEY_ID, value: demo-access}
+            - {name: AWS_SECRET_ACCESS_KEY, value: demo-secret-key}
+            - {name: AWS_DEFAULT_REGION, value: us-east-1}
+          command: [sh, -c, "aws --endpoint-url http://s3:9000 s3 mb s3://tributary || aws --endpoint-url http://s3:9000 s3 ls s3://tributary"]

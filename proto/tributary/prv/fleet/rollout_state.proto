@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.fleet.prv;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Rollout State"
+    version: "1.0"
+    description: "State the control plane keeps in the object store while a release rolls out, and the lease that picks the active scheduler. Persisted contract, not an HTTP endpoint."
+  }
+};
+
+// RolloutState is the scheduler's whole memory for one release. It is stored as a create-only
+// versioned object, so any control-plane replica can take over from the last version.
+message RolloutState {
+  // release is the release resource name.
+  string release = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 512
+  }];
+  // version is the config version being rolled out.
+  string version = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 512
+  }];
+  // phase is where the rollout stands.
+  RolloutPhase phase = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // phase_started is when the current phase began (bake time is measured from it).
+  google.protobuf.Timestamp phase_started = 4;
+  // nodes holds the status of every selected node that has checked in, by node id.
+  map<string, NodeRollout> nodes = 5 [(buf.validate.field).map.max_pairs = 1000000];
+}
+
+// RolloutHeader is the small, shared part of a release's rollout: where it stands and the counts
+// every decision needs. The node records live in RolloutShard objects (by a hash of the node id),
+// so a check-in reads this header and one shard, never the whole fleet. It is stored as a
+// create-only versioned object; the slot table makes the concurrency limit exact across shards.
+message RolloutHeader {
+  // release is the group resource name.
+  string release = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 512
+  }];
+  // version is the config version being rolled out (the group's etag).
+  string version = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 512
+  }];
+  // phase is where the rollout stands.
+  RolloutPhase phase = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // phase_started is when the current phase began (bake time is measured from it).
+  google.protobuf.Timestamp phase_started = 4;
+  // shards is how many shards hold the node records; fixed when the rollout starts.
+  uint32 shards = 5 [(buf.validate.field).uint32 = {
+    gte: 1
+    lte: 4096
+  }];
+  // counts holds each shard's tallies as of its last write, by shard number.
+  map<uint32, ShardCounts> counts = 6 [(buf.validate.field).map.max_pairs = 4096];
+  // slots maps each node that holds a slot to when the slot frees (unix milliseconds): a grant
+  // holds it until the grant expires, an applied node until its healthy window has passed.
+  map<string, uint64> slots = 7 [(buf.validate.field).map.max_pairs = 1000000];
+}
+
+// RolloutShard holds the records of the nodes whose ids hash to one shard.
+message RolloutShard {
+  // version is the config version the records belong to; records of another version are stale.
+  string version = 1 [(buf.validate.field).string.max_len = 512];
+  // nodes holds the status of each node of this shard that has checked in, by node id.
+  map<string, NodeRollout> nodes = 2 [(buf.validate.field).map.max_pairs = 1000000];
+  // counts tallies the nodes above, written with them so the two always agree.
+  ShardCounts counts = 3;
+}
+
+// ShardCounts tallies the node records of one shard.
+message ShardCounts {
+  // known is the number of nodes that have checked in.
+  uint64 known = 1 [(buf.validate.field).uint64.lte = 1000000000000];
+  // applied is the number of nodes that run the target.
+  uint64 applied = 2 [(buf.validate.field).uint64.lte = 1000000000000];
+  // failed is the number of nodes that failed to apply it.
+  uint64 failed = 3 [(buf.validate.field).uint64.lte = 1000000000000];
+  // canary_known is the number of canary cohort members seen.
+  uint64 canary_known = 4 [(buf.validate.field).uint64.lte = 1000000000000];
+  // canary_applied is the number of canary members that applied.
+  uint64 canary_applied = 5 [(buf.validate.field).uint64.lte = 1000000000000];
+}
+
+// RolloutPhase is the stage of a rollout.
+enum RolloutPhase {
+  // ROLLOUT_PHASE_UNSPECIFIED is never stored.
+  ROLLOUT_PHASE_UNSPECIFIED = 0;
+  // ROLLOUT_PHASE_CANARY means only the canary cohort may update.
+  ROLLOUT_PHASE_CANARY = 1;
+  // ROLLOUT_PHASE_BAKING means the canary applied and must stay healthy until bake time passes.
+  ROLLOUT_PHASE_BAKING = 2;
+  // ROLLOUT_PHASE_ROLLING means remaining nodes update in batches.
+  ROLLOUT_PHASE_ROLLING = 3;
+  // ROLLOUT_PHASE_COMPLETE means every selected node runs the version.
+  ROLLOUT_PHASE_COMPLETE = 4;
+  // ROLLOUT_PHASE_HALTED means the health gate failed; no further grants are issued.
+  ROLLOUT_PHASE_HALTED = 5;
+}
+
+// NodeRollout is one node's progress.
+message NodeRollout {
+  // status is the node's step.
+  NodeStep status = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // grant_id is the ULID of the grant while status is GRANTED.
+  string grant_id = 2 [(buf.validate.field).string.pattern = "^([0-9A-HJKMNP-TV-Z]{26})?$"];
+  // grant_expires is when the grant frees its slot if the node does not report.
+  google.protobuf.Timestamp grant_expires = 3;
+  // applied_at is when the node reported the version applied.
+  google.protobuf.Timestamp applied_at = 4;
+  // detail is the failure reason when status is FAILED.
+  string detail = 5 [(buf.validate.field).string.max_len = 1024];
+  // canary is whether the node belongs to the canary cohort; decided once, at its first check-in.
+  bool canary = 6;
+  // attempts is how many grants the node has been given.
+  uint32 attempts = 7 [(buf.validate.field).uint32.lte = 1000000];
+  // not_before is when a node whose attempt failed may be granted the job again (retry backoff).
+  google.protobuf.Timestamp not_before = 8;
+}
+
+// NodeStep is a node's position in a rollout.
+enum NodeStep {
+  // NODE_STEP_UNSPECIFIED is never stored.
+  NODE_STEP_UNSPECIFIED = 0;
+  // NODE_STEP_PENDING means the node has not been granted an update yet.
+  NODE_STEP_PENDING = 1;
+  // NODE_STEP_GRANTED means a grant is outstanding.
+  NODE_STEP_GRANTED = 2;
+  // NODE_STEP_APPLIED means the node runs the version.
+  NODE_STEP_APPLIED = 3;
+  // NODE_STEP_FAILED means the node rejected or rolled back the version.
+  NODE_STEP_FAILED = 4;
+}
+
+// Lease names the active scheduler among control-plane replicas. It is renewed before it
+// expires; a replica that finds it expired takes over with a create-only write.
+message Lease {
+  // holder is the node id of the replica that holds the lease.
+  string holder = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 256
+  }];
+  // expires is when the lease stops being valid.
+  google.protobuf.Timestamp expires = 2 [(buf.validate.field).required = true];
+}
+
+// IdempotencyRecord is the stored result of a mutation that carried a request id (AIP-155), so a
+// retry with the same id returns the same response instead of acting twice.
+message IdempotencyRecord {
+  // method is the full gRPC method name the id was first used with.
+  string method = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 256
+  }];
+  // response is the encoded response message of that call.
+  bytes response = 2 [(buf.validate.field).bytes.max_len = 1048576];
+}

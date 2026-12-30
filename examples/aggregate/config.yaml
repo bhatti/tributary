@@ -1,0 +1,23 @@
+# Roll StatsD timings up into per-service metrics every 10 seconds (count, sum, max, avg).
+#   echo 'latency:42|ms|#service:api' | nc -u -w0 127.0.0.1 8125
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - id: sd
+    statsd: {listen: "127.0.0.1:8125"}
+sinks:
+  - id: out
+    file: {path: /tmp/tributary-aggregate.ndjson}
+pipelines:
+  - id: rollup
+    outputs: [{sink: out}]
+    transforms:
+      - aggregate:
+          name: request_latency
+          window: 10s
+          groupBy: ["attributes.service"]
+          valueField: metric.value
+          functions: [FUNCTION_COUNT, FUNCTION_SUM, FUNCTION_MAX, FUNCTION_AVG, FUNCTION_P95]
+routes:
+  - source: sd
+    pipeline: rollup

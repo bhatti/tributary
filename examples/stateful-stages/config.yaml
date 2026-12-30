@@ -1,0 +1,26 @@
+# Stages that keep state or data, one source each so the effects are easy to see:
+#   sampled:    keep 1 event in 10
+#   deduped:    pass the first event per host, drop repeats for 10 minutes
+#   enriched:   add team and pager from teams.csv to events whose host is in the table
+# POST events:  curl -X POST --data-binary @events.ndjson -H 'content-type: application/x-ndjson' http://127.0.0.1:8101/v1/events
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - {id: sampled, http: {listen: "127.0.0.1:8101"}}
+  - {id: deduped, http: {listen: "127.0.0.1:8102"}}
+  - {id: enriched, http: {listen: "127.0.0.1:8103"}}
+sinks:
+  - {id: out_sampled, file: {path: /tmp/tributary-sampled.ndjson}}
+  - {id: out_deduped, file: {path: /tmp/tributary-deduped.ndjson}}
+  - {id: out_enriched, file: {path: /tmp/tributary-enriched.ndjson}}
+pipelines:
+  - {id: sample10, outputs: [{sink: out_sampled}], transforms: [{sample: {rate: 10}}]}
+  - {id: dedupe, outputs: [{sink: out_deduped}], transforms: [{suppress: {keyField: attributes.host, window: "600s"}}]}
+  - id: enrich
+    outputs: [{sink: out_enriched}]
+    transforms:
+      - lookup: {path: examples/stateful-stages/teams.csv, keyField: attributes.host, matchColumn: host}
+routes:
+  - {source: sampled, pipeline: sample10}
+  - {source: deduped, pipeline: dedupe}
+  - {source: enriched, pipeline: enrich}

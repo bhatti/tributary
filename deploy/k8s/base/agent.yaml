@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Data-plane agents. A StatefulSet gives each pod a stable name (its node id) and its own volume
+# for the node secret, the last-known-good config and the durable queue. The pipelines are not
+# here: the control plane sends them (config fragments and groups), so this file never changes
+# when the data path does.
+#
+# You provide: the Secrets `tributary-node-jwt` and `tributary-node-pki` described in control.yaml,
+# and Secret `tributary-enroll` with key `token`, from
+#   tributary fleet token-create --label role=edge --max-uses <replicas> --ttl 24h
+# Pods that already enrolled keep their secret on the volume, so the Secret may be removed later.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tributary-agent
+data:
+  # Host bootstrap: where the control plane is and where probes and scrapes go. Everything else
+  # arrives from the control plane.
+  agent.yaml: |
+    capabilities: [CAPABILITY_DATA]
+    telemetry: {metricsListen: "0.0.0.0:9464"}
+    cluster: {peers: [{nodeId: control, address: "https://tributary-control:8000"}]}
+  # The node id comes from the pod name (PLEXSPACES_NODE_ID overrides this one).
+  release.yaml: |
+    name: tributary
+    version: 1.0.0
+    node: {id: agent, listen_addr: "0.0.0.0:8000"}
+    runtime:
+      db: {connection_string: "sqlite:///var/lib/tributary/node.db", auto_migrate: true}
+      # Node-to-node: a node token signed with the shared key, over TLS. Key and certificate
+      # paths come from the PLEXSPACES_* variables of the pod.
+      security:
+        disable_auth: false
+        jwt: {enable_jwt: true}
+        mtls: {enable_mtls: true, inbound_tls: tls}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: tributary-agent
+spec:
+  clusterIP: None
+  selector: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: agent}
+  ports:
+    - {name: metrics, port: 9464}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: tributary-agent
+spec:
+  serviceName: tributary-agent
+  replicas: 2
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: agent}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: agent}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9464"
+        prometheus.io/path: /metrics
+    spec:
+      terminationGracePeriodSeconds: 45
+      securityContext: {runAsNonRoot: true, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: tributary
+          image: tributary
+          imagePullPolicy: IfNotPresent
+          args:
+            - run
+            - --config=/etc/tributary/agent.yaml
+            - --release-config=/etc/tributary/release.yaml
+            - --leader=control
+            - --state-dir=/var/lib/tributary/state
+            - --drain-timeout=30
+          env:
+            - name: PLEXSPACES_NODE_ID
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+            - {name: PLEXSPACES_JWT_PRIVATE_KEY_FILE, value: /etc/tributary/jwt/jwt-es256.pem}
+            - {name: PLEXSPACES_MTLS_CA_CERT, value: /etc/tributary/pki/ca.crt}
+            - {name: PLEXSPACES_MTLS_SERVER_CERT, value: /etc/tributary/pki/tls.crt}
+            - {name: PLEXSPACES_MTLS_SERVER_KEY, value: /etc/tributary/pki/tls.key}
+            - name: TRIBUTARY_ENROLL_TOKEN
+              valueFrom: {secretKeyRef: {name: tributary-enroll, key: token, optional: true}}
+          ports:
+            - {name: metrics, containerPort: 9464}
+          startupProbe: {httpGet: {path: /live, port: metrics}, periodSeconds: 2, failureThreshold: 30}
+          livenessProbe: {httpGet: {path: /live, port: metrics}, periodSeconds: 10}
+          readinessProbe: {httpGet: {path: /ready, port: metrics}, periodSeconds: 5}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /etc/tributary, readOnly: true}
+            - {name: jwt, mountPath: /etc/tributary/jwt, readOnly: true}
+            - {name: pki, mountPath: /etc/tributary/pki, readOnly: true}
+            - {name: state, mountPath: /var/lib/tributary}
+      volumes:
+        - name: config
+          configMap: {name: tributary-agent}
+        - name: jwt
+          secret: {secretName: tributary-node-jwt}
+        - name: pki
+          secret: {secretName: tributary-node-pki}
+  volumeClaimTemplates:
+    - metadata: {name: state}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 1Gi}}

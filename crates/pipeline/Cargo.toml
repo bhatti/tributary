@@ -1,0 +1,24 @@
+[package]
+name = "tributary-pipeline"
+description = "Executes configured pipelines: VRL stages over events, returning FnResult"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tributary-proto = { path = "../proto" }
+tributary-kernel = { path = "../kernel" }
+vrl = { version = "0.41", default-features = false, features = ["compiler", "stdlib"] }
+bytes = "1"
+thiserror = "2"
+regex = "1"
+csv = "1"
+serde_json = "1"
+sketches-ddsketch = "0.4"
+
+[dev-dependencies]
+proptest = "1"
+
+[lints]
+workspace = true

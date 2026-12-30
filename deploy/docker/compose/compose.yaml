@@ -1,0 +1,51 @@
+# One leader and two workers on one Docker network.
+#   ./up.sh        starts everything and enrolls the workers (see docs/deployment.md)
+#   docker compose run --rm cli fleet nodes     talks to the leader's Admin API
+x-worker: &worker
+  image: tributary:dev
+  user: "${TRIBUTARY_UID:-65532}:${TRIBUTARY_GID:-65532}"
+  depends_on: [leader]
+  environment:
+    TRIBUTARY_ENROLL_TOKEN: ${ENROLL_TOKEN:-}
+  volumes:
+    - ./worker.yaml:/etc/tributary/worker.yaml:ro
+    - ./worker.release.yaml:/etc/tributary/worker.release.yaml:ro
+    - ./data/jwt.pem:/etc/tributary/jwt.pem:ro
+  command: [run, --config=/etc/tributary/worker.yaml, --release-config=/etc/tributary/worker.release.yaml,
+            --leader=leader, --state-dir=/var/lib/tributary/state, --drain-timeout=30]
+services:
+  leader:
+    image: tributary:dev
+    user: "${TRIBUTARY_UID:-65532}:${TRIBUTARY_GID:-65532}"
+    command: [run, --config=/etc/tributary/leader.yaml, --release-config=/etc/tributary/leader.release.yaml,
+              --control-store=/var/lib/tributary/store, --drain-timeout=30]
+    ports: ["8000:8000", "9464:9464"]
+    volumes:
+      - ./leader.yaml:/etc/tributary/leader.yaml:ro
+      - ./leader.release.yaml:/etc/tributary/leader.release.yaml:ro
+      - ./data/jwt.pem:/etc/tributary/jwt.pem:ro
+      - ./data/leader:/var/lib/tributary
+  worker-1:
+    <<: *worker
+    environment: {PLEXSPACES_NODE_ID: worker-1, TRIBUTARY_ENROLL_TOKEN: "${ENROLL_TOKEN:-}"}
+    volumes:
+      - ./worker.yaml:/etc/tributary/worker.yaml:ro
+      - ./worker.release.yaml:/etc/tributary/worker.release.yaml:ro
+      - ./data/jwt.pem:/etc/tributary/jwt.pem:ro
+      - ./data/worker-1:/var/lib/tributary
+  worker-2:
+    <<: *worker
+    environment: {PLEXSPACES_NODE_ID: worker-2, TRIBUTARY_ENROLL_TOKEN: "${ENROLL_TOKEN:-}"}
+    volumes:
+      - ./worker.yaml:/etc/tributary/worker.yaml:ro
+      - ./worker.release.yaml:/etc/tributary/worker.release.yaml:ro
+      - ./data/jwt.pem:/etc/tributary/jwt.pem:ro
+      - ./data/worker-2:/var/lib/tributary
+  cli:
+    image: tributary:dev
+    profiles: [cli]
+    user: "${TRIBUTARY_UID:-65532}:${TRIBUTARY_GID:-65532}"
+    environment: {TRIBUTARY_ADMIN: "http://leader:8000", TRIBUTARY_ADMIN_TOKEN: "${TRIBUTARY_ADMIN_TOKEN:-}"}
+    volumes:
+      - ./data/jwt.pem:/etc/tributary/jwt.pem:ro
+      - ./fleet:/fleet:ro

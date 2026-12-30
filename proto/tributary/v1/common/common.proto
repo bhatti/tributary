@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.common.v1;
+
+import "buf/validate/validate.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Common Types"
+    version: "1.0"
+    description: "Identifiers and error classes shared by every API."
+  }
+};
+
+// Ulid is a lexicographically sortable identifier. All ids in the platform use it.
+message Ulid {
+  // value is the 26-character Crockford base32 ULID string.
+  string value = 1 [(buf.validate.field).string = {
+    len: 26
+    pattern: "^[0-9A-HJKMNP-TV-Z]{26}$"
+  }];
+}
+
+// ErrorClass classifies every error so callers know how to react.
+enum ErrorClass {
+  // ERROR_CLASS_UNSPECIFIED is never returned.
+  ERROR_CLASS_UNSPECIFIED = 0;
+  // ERROR_CLASS_TRANSIENT may succeed on retry.
+  ERROR_CLASS_TRANSIENT = 1;
+  // ERROR_CLASS_PERMANENT will not succeed on retry.
+  ERROR_CLASS_PERMANENT = 2;
+  // ERROR_CLASS_VALIDATION means the request was invalid.
+  ERROR_CLASS_VALIDATION = 3;
+  // ERROR_CLASS_UNAUTHORIZED means identity or permission failed.
+  ERROR_CLASS_UNAUTHORIZED = 4;
+  // ERROR_CLASS_CONFLICT means a concurrent change won (for example a failed compare-and-swap).
+  ERROR_CLASS_CONFLICT = 5;
+  // ERROR_CLASS_NOT_FOUND means the named thing does not exist.
+  ERROR_CLASS_NOT_FOUND = 6;
+  // ERROR_CLASS_FAILED_PRECONDITION means the request is valid but the system is not in a state that allows it.
+  ERROR_CLASS_FAILED_PRECONDITION = 7;
+  // ERROR_CLASS_INTERNAL means a bug or corrupt state; the cause is logged, not returned.
+  ERROR_CLASS_INTERNAL = 8;
+}

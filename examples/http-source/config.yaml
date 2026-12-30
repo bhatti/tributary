@@ -1,0 +1,18 @@
+# Receive JSON events over HTTP and write them to a file.
+#   curl -X POST --data-binary @events.ndjson -H 'content-type: application/x-ndjson' http://127.0.0.1:8088/v1/events
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - id: web
+    http: {listen: "127.0.0.1:8088"}
+sinks:
+  - id: out
+    file: {path: /tmp/tributary-http.ndjson}
+pipelines:
+  - id: pass
+    outputs: [{sink: out}]
+    transforms:
+      - vrl: {source: '.attributes.pipeline = "http-demo"'}
+routes:
+  - source: web
+    pipeline: pass

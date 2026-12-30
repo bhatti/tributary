@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Local demo: rustfs, the S3-compatible server PlexSpaces' blob service embeds, runs in the
+# cluster so two control replicas share state through the same S3 API a real bucket offers. The
+# credentials below are for a throwaway cluster only; a real overlay uses your cloud bucket and
+# workload identity.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - s3.yaml
+configMapGenerator:
+  - name: tributary-control-store
+    literals: [url=s3://tributary]
+generatorOptions:
+  disableNameSuffixHash: true
+secretGenerator:
+  - name: tributary-store
+    literals:
+      - AWS_ACCESS_KEY_ID=demo-access
+      - AWS_SECRET_ACCESS_KEY=demo-secret-key
+      - AWS_ENDPOINT=http://s3:9000
+      - AWS_ALLOW_HTTP=true
+      - AWS_REGION=us-east-1
+patches:
+  # The test script scales agents up once their enrollment Secret exists.
+  - target: {kind: StatefulSet, name: tributary-agent}
+    patch: |-
+      - {op: replace, path: /spec/replicas, value: 0}
+  - target: {kind: StatefulSet, name: tributary-thin-agent}
+    patch: |-
+      - {op: replace, path: /spec/replicas, value: 0}
+images:
+  - name: tributary
+    newName: tributary
+    newTag: dev

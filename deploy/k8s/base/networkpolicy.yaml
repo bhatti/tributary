@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Defence in depth: the node port already requires TLS and a node token, and fleet requests carry
+# the node's own credentials; only agent pods of this namespace may reach it at all.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: tributary-control
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: control}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: agent}
+      ports: [{port: 8000}]
+    - ports: [{port: 8000}, {port: 9464}]

@@ -1,0 +1,28 @@
+# Cut raw streams into events with event breakers.
+#   stack: TCP text where a record starts at a line beginning with a date (stack traces stay whole)
+#   jsonl: TCP newline-delimited JSON, delivered as structured bodies
+#   rows:  UDP datagrams of CSV rows, fields named by the columns list
+# Try:  printf '2026-12-27 boom\n  at a\n' | nc 127.0.0.1 5141
+capabilities: [CAPABILITY_DATA]
+telemetry: {metricsListen: "127.0.0.1:9464"}
+sources:
+  - id: stack
+    tcp:
+      listen: "127.0.0.1:5141"
+      breaker: {multiline: {startPattern: '^\d{4}-\d{2}-\d{2}', flushAfter: "0.2s"}}
+  - id: jsonl
+    tcp: {listen: "127.0.0.1:5142", breaker: {json: {}}}
+  - id: rows
+    udp:
+      listen: "127.0.0.1:5143"
+      breaker: {csv: {columns: [ip, message]}}
+sinks:
+  - id: out
+    file: {path: /tmp/tributary-breakers.ndjson}
+pipelines:
+  - id: pass
+    outputs: [{sink: out}]
+routes:
+  - {source: stack, pipeline: pass}
+  - {source: jsonl, pipeline: pass}
+  - {source: rows, pipeline: pass}

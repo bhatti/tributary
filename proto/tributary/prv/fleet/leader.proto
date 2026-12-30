@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.fleet.prv;
+
+import "buf/validate/validate.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+import "tributary/prv/fleet/sync.proto";
+import "tributary/v1/config/config.proto";
+import "tributary/v1/fleet/group.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Leader State"
+    version: "1.0"
+    description: "What the control plane keeps in memory per node. Internal contract, not an HTTP endpoint."
+  }
+};
+
+// KnownNode is what the leader remembers about a connected node (re-sent by the node when lost).
+message KnownNode {
+  // hash is the SHA-256 (hex) of the node's Hello.
+  string hash = 1 [(buf.validate.field).string.max_len = 64];
+  // hello is the node's last Hello.
+  Hello hello = 2 [(buf.validate.field).required = true];
+  // labels come from the enrollment record (trusted); the node cannot choose them.
+  map<string, string> labels = 3 [(buf.validate.field).map = {
+    max_pairs: 64
+    keys: {
+      string: {max_len: 63}
+    }
+    values: {
+      string: {max_len: 253}
+    }
+  }];
+  // facts_version is the version of the facts the node last reported.
+  uint64 facts_version = 4 [(buf.validate.field).uint64.gte = 0];
+  // facts are the node's self-reported facts.
+  map<string, string> facts = 5 [(buf.validate.field).map = {
+    max_pairs: 256
+    keys: {
+      string: {max_len: 63}
+    }
+    values: {
+      string: {max_len: 253}
+    }
+  }];
+  // settled_target is the first 64 bits of the target (config digest, joined with the software
+  // version) this replica last saw the node reach while the group's rollout was complete; 0 when
+  // none. While the node keeps reporting that target a heartbeat needs no rollout state.
+  fixed64 settled_target = 6 [(buf.validate.field).fixed64.gte = 0];
+}
+
+// DesiredConfig is a node's desired config and the group that schedules it.
+message DesiredConfig {
+  // group is the primary group.
+  tributary.fleet.v1.Group group = 1 [(buf.validate.field).required = true];
+  // yaml is the composed config as YAML.
+  string yaml = 2 [(buf.validate.field).string.max_len = 4194304];
+  // sha256 is the digest of `yaml`.
+  string sha256 = 3 [(buf.validate.field).string.max_len = 64];
+  // config is the composed config.
+  tributary.config.v1.NodeConfig config = 4 [(buf.validate.field).required = true];
+  // fragment_versions are the config fragment versions it came from.
+  repeated string fragment_versions = 5 [(buf.validate.field).repeated.max_items = 1024];
+  // software is the release the group wants nodes to run, when it manages the software version.
+  SoftwareOffer software = 6;
+}
+
+// CatalogMarker is one entry of the catalog change log (`catalog/marker`). Every write that
+// changes what a heartbeat depends on (groups, fragment versions, software releases, release
+// state, jobs) appends one; its version number is the catalog generation. Replicas compare the
+// generation with the one their in-memory snapshot was built from, and reload when it moved.
+message CatalogMarker {
+  // changed names what was written, for diagnostics (for example "group edge").
+  string changed = 1 [(buf.validate.field).string.max_len = 256];
+}

@@ -1,0 +1,17 @@
+# Replays an archive: every Parquet or JSON-lines object under the prefix is delivered through the
+# pipeline once; delivered objects are remembered in stateDir across restarts.
+capabilities: [CAPABILITY_DATA]
+sources:
+  - id: archive
+    objectStore:
+      url: file:///var/archive/logs          # or s3://bucket/logs with options: {region: eu-west-1}
+      stateDir: /var/lib/tributary/replay
+      interval: 30s
+sinks:
+  - id: out
+    file: {path: /var/lib/tributary/replayed.ndjson}
+pipelines:
+  - id: main
+    outputs: [{sink: out}]
+routes:
+  - {source: archive, pipeline: main}

@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Control plane: any number of identical replicas behind one Service. All shared state is in the
+# object store (CONTROL_STORE), a rollout write is serialized by the store, and every replica
+# serves any agent, so a pod loss needs no election.
+#
+# You provide (see the overlays for a worked set):
+#   ConfigMap `tributary-control-store` with key `url` (s3://bucket, gs://bucket or az://container);
+#   Secret `tributary-store` with the cloud credentials as environment variables (optional);
+#   Secret `tributary-node-jwt` with key `jwt-es256.pem`: the ES256 key shared by every node;
+#   Secret `tributary-node-pki` with `ca.crt`, `tls.crt`, `tls.key`: node-to-node TLS (the
+#   certificate must name plexspaces.local; cert-manager is the usual source).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tributary-control
+data:
+  control.yaml: |
+    capabilities: [CAPABILITY_CONTROL]
+    telemetry: {metricsListen: "0.0.0.0:9464"}
+  # Every replica uses the same node id: agents address "the control plane", not a pod.
+  release.yaml: |
+    name: tributary
+    version: 1.0.0
+    node: {id: control, listen_addr: "0.0.0.0:8000"}
+    runtime:
+      db: {connection_string: "sqlite:///var/lib/tributary/node.db", auto_migrate: true}
+      # Node-to-node: a node token signed with the shared key, over TLS. Key and certificate
+      # paths come from the PLEXSPACES_* variables of the pod.
+      security:
+        disable_auth: false
+        jwt: {enable_jwt: true}
+        mtls: {enable_mtls: true, inbound_tls: tls}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tributary-control
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: control}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: control}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9464"
+        prometheus.io/path: /metrics
+    spec:
+      # Longer than --drain-timeout so the node finishes its own shutdown before the kubelet kills it.
+      terminationGracePeriodSeconds: 45
+      securityContext: {runAsNonRoot: true, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: control}
+      containers:
+        - name: tributary
+          image: tributary
+          imagePullPolicy: IfNotPresent
+          args:
+            - run
+            - --config=/etc/tributary/control.yaml
+            - --release-config=/etc/tributary/release.yaml
+            - --control-store=$(CONTROL_STORE)
+            - --drain-timeout=30
+          env:
+            - name: CONTROL_STORE
+              valueFrom: {configMapKeyRef: {name: tributary-control-store, key: url}}
+            - {name: PLEXSPACES_JWT_PRIVATE_KEY_FILE, value: /etc/tributary/jwt/jwt-es256.pem}
+            - {name: PLEXSPACES_MTLS_CA_CERT, value: /etc/tributary/pki/ca.crt}
+            - {name: PLEXSPACES_MTLS_SERVER_CERT, value: /etc/tributary/pki/tls.crt}
+            - {name: PLEXSPACES_MTLS_SERVER_KEY, value: /etc/tributary/pki/tls.key}
+          envFrom:
+            - secretRef: {name: tributary-store, optional: true}
+          ports:
+            - {name: node, containerPort: 8000}
+            - {name: metrics, containerPort: 9464}
+          startupProbe: {httpGet: {path: /live, port: metrics}, periodSeconds: 2, failureThreshold: 30}
+          livenessProbe: {httpGet: {path: /live, port: metrics}, periodSeconds: 10}
+          readinessProbe: {httpGet: {path: /ready, port: metrics}, periodSeconds: 5}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: config, mountPath: /etc/tributary, readOnly: true}
+            - {name: jwt, mountPath: /etc/tributary/jwt, readOnly: true}
+            - {name: pki, mountPath: /etc/tributary/pki, readOnly: true}
+            - {name: data, mountPath: /var/lib/tributary}
+      volumes:
+        - name: config
+          configMap: {name: tributary-control}
+        - name: jwt
+          secret: {secretName: tributary-node-jwt}
+        - name: pki
+          secret: {secretName: tributary-node-pki}
+        - name: data
+          emptyDir: {}
+---
+# Agents (actor messages) and operators (the Admin API, gRPC and REST) use the one `node` port.
+apiVersion: v1
+kind: Service
+metadata:
+  name: tributary-control
+spec:
+  selector: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: control}
+  # A replica remembers each agent's Hello in memory (an unknown hash makes the agent send it
+  # again), so an agent should keep talking to one replica; it moves, and re-sends, when that pod goes.
+  sessionAffinity: ClientIP
+  ports:
+    - {name: node, port: 8000, targetPort: node}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: tributary-control
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: {app.kubernetes.io/name: tributary, app.kubernetes.io/component: control}

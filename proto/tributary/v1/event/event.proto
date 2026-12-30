@@ -1,0 +1,192 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.event.v1;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Event Model"
+    version: "1.0"
+    description: "The event and batch types that move between stages. Same shape as the OTLP log record."
+  }
+};
+
+// Value is a dynamically typed value, the same model as OTLP AnyValue.
+message Value {
+  // kind is the concrete value.
+  oneof kind {
+    // string_value is UTF-8 text.
+    string string_value = 1 [(buf.validate.field).string.max_len = 1048576];
+    // int_value is a signed 64-bit integer.
+    sint64 int_value = 2;
+    // double_value is a 64-bit float.
+    double double_value = 3;
+    // bool_value is a boolean.
+    bool bool_value = 4;
+    // bytes_value is raw bytes.
+    bytes bytes_value = 5 [(buf.validate.field).bytes.max_len = 1048576];
+    // array_value is an ordered list.
+    ValueArray array_value = 6;
+    // map_value is a string-keyed map.
+    ValueMap map_value = 7;
+  }
+}
+
+// ValueArray is an ordered list of values.
+message ValueArray {
+  // values are the elements.
+  repeated Value values = 1 [(buf.validate.field).repeated.max_items = 100000];
+}
+
+// ValueMap is a string-keyed map of values.
+message ValueMap {
+  // fields are the entries.
+  map<string, Value> fields = 1 [(buf.validate.field).map.max_pairs = 100000];
+}
+
+// Event is one log record. The shape follows the OTLP log record so conversion
+// to and from OTLP is field-for-field. Metrics and traces arrive in a later slice.
+message Event {
+  // time_unix_nano is when the event happened (0 if unknown).
+  fixed64 time_unix_nano = 1;
+  // observed_time_unix_nano is when it was first observed by a collector.
+  fixed64 observed_time_unix_nano = 2;
+  // severity_number is the OTLP severity (1-24, 0 unspecified).
+  int32 severity_number = 3 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 24
+  }];
+  // severity_text is the original severity label.
+  string severity_text = 4 [(buf.validate.field).string.max_len = 64];
+  // body is the log body.
+  Value body = 5;
+  // attributes are event attributes.
+  map<string, Value> attributes = 6 [(buf.validate.field).map = {
+    max_pairs: 1024
+    keys: {
+      string: {
+        min_len: 1
+        max_len: 256
+      }
+    }
+  }];
+  // trace_id is empty or 16 bytes.
+  bytes trace_id = 7 [(buf.validate.field).bytes = {
+    min_len: 0
+    max_len: 16
+  }];
+  // span_id is empty or 8 bytes.
+  bytes span_id = 8 [(buf.validate.field).bytes = {
+    min_len: 0
+    max_len: 8
+  }];
+  // metric makes this event a metric data point: `time_unix_nano` is its timestamp, `attributes`
+  // are its labels and `body` is unused. Unset for log events.
+  Metric metric = 9;
+}
+
+// EventBatch is the unit that moves between stages: one actor message carries one batch.
+// Metric is one data point of a metric series (OpenTelemetry data model: a name, a unit, a kind
+// and a value; the labels are the event's attributes). Histograms travel as their series (a
+// counter per bucket with an `le` label, plus `_sum` and `_count`), which keeps every sink and
+// the dead-letter file lossless.
+message Metric {
+  // Kind is how successive points of the series relate.
+  enum Kind {
+    // KIND_UNSPECIFIED is invalid.
+    KIND_UNSPECIFIED = 0;
+    // KIND_GAUGE is a value that can go up and down.
+    KIND_GAUGE = 1;
+    // KIND_COUNTER is a cumulative monotonic sum.
+    KIND_COUNTER = 2;
+  }
+  // name is the metric name, for example http_requests_total.
+  string name = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 512
+  }];
+  // unit is the UCUM unit, empty when unknown.
+  string unit = 2 [(buf.validate.field).string.max_len = 64];
+  // kind is the series type.
+  Kind kind = 3 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // value is the data point.
+  double value = 4;
+}
+
+message EventBatch {
+  // id is a ULID for tracing and idempotence.
+  string id = 1 [(buf.validate.field).string.pattern = "^[0-9A-HJKMNP-TV-Z]{26}$"];
+  // sequence increases by one per batch from a source, so a gap is detectable.
+  uint64 sequence = 2;
+  // source is the id of the configured source that produced the batch.
+  string source = 3 [(buf.validate.field).string.max_len = 63];
+  // resource are attributes shared by every event in the batch.
+  map<string, Value> resource = 4 [(buf.validate.field).map = {
+    max_pairs: 256
+    keys: {
+      string: {
+        min_len: 1
+        max_len: 256
+      }
+    }
+  }];
+  // events are the records, at most the configured batch limit.
+  repeated Event events = 5 [(buf.validate.field).repeated.max_items = 100000];
+}
+
+// DeadLetterRecord is one undeliverable event with the reason, written as one JSON line (the
+// standard proto3 JSON mapping) to a sink's dead-letter file. It keeps everything needed to send
+// the event again losslessly: `tributary dlq replay`.
+message DeadLetterRecord {
+  // stage is the sink stage that gave up, for example "sink:out".
+  string stage = 1 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 128
+  }];
+  // attempts is how many times delivery was tried.
+  uint32 attempts = 2 [(buf.validate.field).uint32.gte = 1];
+  // reason is the last error.
+  string reason = 3 [(buf.validate.field).string.max_len = 4096];
+  // failed_at is when the sink gave up.
+  google.protobuf.Timestamp failed_at = 4 [(buf.validate.field).required = true];
+  // source is the id of the source that produced the event.
+  string source = 5 [(buf.validate.field).string.max_len = 63];
+  // resource are the attributes the event's batch carried.
+  map<string, Value> resource = 6 [(buf.validate.field).map = {
+    max_pairs: 256
+    keys: {
+      string: {
+        min_len: 1
+        max_len: 256
+      }
+    }
+  }];
+  // event is the undelivered event.
+  Event event = 7 [(buf.validate.field).required = true];
+}
+
+// DropReason is why an event was discarded. Every discard is counted by reason.
+enum DropReason {
+  // DROP_REASON_UNSPECIFIED is never recorded.
+  DROP_REASON_UNSPECIFIED = 0;
+  // DROP_REASON_FILTERED means a function or route filter removed it by design.
+  DROP_REASON_FILTERED = 1;
+  // DROP_REASON_INVALID means it failed validation or a function raised an error.
+  DROP_REASON_INVALID = 2;
+  // DROP_REASON_OVERFLOW means a bounded queue was full and its policy dropped data.
+  DROP_REASON_OVERFLOW = 3;
+  // DROP_REASON_SINK_FAILED means the sink gave up after retries.
+  DROP_REASON_SINK_FAILED = 4;
+  // DROP_REASON_SHUTDOWN means the node stopped before the event could be delivered.
+  DROP_REASON_SHUTDOWN = 5;
+  // DROP_REASON_AGGREGATED means an aggregate stage absorbed it into a metric.
+  DROP_REASON_AGGREGATED = 6;
+}
