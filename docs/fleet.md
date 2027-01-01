@@ -159,7 +159,7 @@ Node jobs go to the nodes the selector picks (enrolled nodes that checked in wit
 - Retried: a grant that lapses or a task that fails is retried with backoff (5 s doubling, at most 5 min) up to `max_attempts` (default 3), then marked failed. `job-retry` gives failed nodes (or a failed control run) a fresh set; completed nodes are left alone; a cancelled or expired job is refused.
 - Cancelable: `job-cancel` stops new grants and retries; a node already acting finishes.
 - Disconnected nodes: grants are leases that expire; a node that returns inside the `ttl` (default 24 h, at most 7 d) still gets the job; any replica can accept a result.
-- `unreached` counts enrolled, unrevoked nodes matched by label that have not checked in for the job (selectors on facts cannot be judged for them).
+- `unreached` counts enrolled, unrevoked nodes matched by label that have not checked in for the job (selectors on facts cannot be judged for them); `GetJob` counts it over the first 1000 nodes so its cost does not grow with the fleet, and lists show 0.
 
 States: `running`, `completed`, `expired`, `cancelled`, with pending, granted, completed and failed counts.
 
@@ -199,11 +199,11 @@ Proof: `examples/thin-agent/test.sh` (full flow over WebSocket, token from anoth
 
 ## When the leader is unreachable
 
-An agent keeps running its last applied config and its queues, retries with backoff up to 30 s and logs `fleet sync: ...`. On restart it runs the cached config (one file in `--state-dir`, atomic replace, digest checked) when intact, else `--config`. SIGHUP is ignored on an agent because its config belongs to the leader. Proof: `examples/fleet-sync/test.sh` (kill -9 the leader, keep ingesting, restart the agent from cache).
+An agent keeps running its last applied config and its queues, retries with backoff up to 30 s and logs `fleet sync: ...`. On restart it runs the cached config (one file in `--state-dir`, atomic replace, digest checked) when intact, else `--config`. SIGHUP is ignored on an agent because its config belongs to the leader. Proof: `examples/fleet-sync/test.sh` (kill -9 the leader, keep ingesting, restart the agent from cache). Closed usage windows wait in the agent's spool and are sent, one report at a time, once the leader answers again; a leader that has not yet seen the node's Hello answers `UNAVAILABLE` and the agent retries ([usage accounting](operations.md#usage-accounting)).
 
 ## Metrics
 
-Agent: `tributary_fleet_heartbeats_total{result}`, `tributary_fleet_tasks_total{kind,result}`, `tributary_fleet_config_apply_total{status}`, `tributary_fleet_cache_rejected_total`, `tributary_fleet_cache_write_errors_total`, `tributary_fleet_software_updates_total{result}`. Leader: `tributary_fleet_heartbeats_received_total`, `tributary_fleet_task_results_total{outcome}`, `tributary_fleet_refused_total{code}`.
+Agent: `tributary_fleet_heartbeats_total{result}`, `tributary_fleet_tasks_total{kind,result}`, `tributary_fleet_config_apply_total{status}`, `tributary_fleet_cache_rejected_total`, `tributary_fleet_cache_write_errors_total`, `tributary_fleet_software_updates_total{result}`. Usage: see [usage accounting](operations.md#usage-accounting). Leader: `tributary_fleet_heartbeats_received_total`, `tributary_fleet_task_results_total{outcome}`, `tributary_fleet_refused_total{code}`.
 
 ## Not built yet
 

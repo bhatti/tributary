@@ -26,7 +26,7 @@ Tributary receives OTLP telemetry, transforms and routes it with VRL, delivers i
 - **Store logs for analysis**: [Parquet on S3, GCS, Azure or disk](use-cases.md#parquet-to-an-object-store).
 - **Operate a fleet**: [groups, fragments, rollout](use-cases.md#fleet-config-by-group-and-labels), [jobs](use-cases.md#fleet-jobs), [software updates](use-cases.md#signed-software-update-with-rollback), [thin agents](use-cases.md#agents-behind-a-firewall), [admin API roles and TLS](operations.md#fleet-sync-config-rollout-from-a-control-plane-node).
 - **Deploy**: [Kubernetes](use-cases.md#kubernetes-deployment), [reference](operations.md#kubernetes).
-- **Account for usage**: [usage counters and report](operations.md#usage-accounting), [use case](use-cases.md#usage-accounting).
+- **Account for usage**: [usage windows, report and API](operations.md#usage-accounting), [use case](use-cases.md#usage-accounting).
 - **Monitor**: [metrics and probes](operations.md#health-and-metrics-when-telemetrymetricslisten-is-set), [counting rule](operations.md#counting-rule), [OTLP metrics push](operations.md#metrics-over-otlp).
 - **Tune**: [throughput](operations.md#throughput-tuning).
 

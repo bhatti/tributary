@@ -45,3 +45,9 @@ Full walkthrough: [use cases](../../docs/use-cases.md#parquet-to-an-object-store
 ## Docs
 
 [Sinks](../../docs/configuration.md#sinks), [batching](../../docs/configuration.md#batching), [use cases](../../docs/use-cases.md#parquet-to-an-object-store).
+
+## Run it yourself
+
+- The whole example, narrated (each step, request, response and metrics are printed): `bash examples/object-store/test.sh`. Its logs and outputs stay in `target/examples/object-store/`; `QUIET=1` prints one line.
+- For the leader and a worker in separate terminals: `scripts/tributary.sh start-leader`, `scripts/tributary.sh apply-demo`, `scripts/tributary.sh start-worker`, then `scripts/tributary.sh logs` and `scripts/tributary.sh status`. Stop with `scripts/tributary.sh stop all`.
+- All examples: `examples/test_all.sh` (`--list`, `--resume`). See [getting started](../../docs/getting-started.md).

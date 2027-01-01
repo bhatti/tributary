@@ -5,6 +5,7 @@ syntax = "proto3";
 package tributary.common.v1;
 
 import "buf/validate/validate.proto";
+import "google/protobuf/duration.proto";
 import "protoc-gen-openapiv2/options/annotations.proto";
 
 option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
@@ -44,4 +45,49 @@ enum ErrorClass {
   ERROR_CLASS_FAILED_PRECONDITION = 7;
   // ERROR_CLASS_INTERNAL means a bug or corrupt state; the cause is logged, not returned.
   ERROR_CLASS_INTERNAL = 8;
+}
+
+// ErrorReason says why an Admin API call failed, in terms a client can act on. It never carries
+// request content: the reason, the resource it concerns and a hint are all a caller gets.
+enum ErrorReason {
+  // ERROR_REASON_UNSPECIFIED is never returned.
+  ERROR_REASON_UNSPECIFIED = 0;
+  // ERROR_REASON_INVALID_ARGUMENT means a field of the request is not valid; `field` names it.
+  ERROR_REASON_INVALID_ARGUMENT = 1;
+  // ERROR_REASON_NOT_FOUND means `resource` does not exist (or is not in the caller's tenant).
+  ERROR_REASON_NOT_FOUND = 2;
+  // ERROR_REASON_ALREADY_EXISTS means `resource` exists already.
+  ERROR_REASON_ALREADY_EXISTS = 3;
+  // ERROR_REASON_ABORTED means `resource` changed since it was read (etag mismatch); read it again.
+  ERROR_REASON_ABORTED = 4;
+  // ERROR_REASON_FAILED_PRECONDITION means the request is valid but `resource` is not in a state
+  // that allows it.
+  ERROR_REASON_FAILED_PRECONDITION = 5;
+  // ERROR_REASON_THROTTLED means the tenant's request quota is used up; retry after `retry_after`.
+  ERROR_REASON_THROTTLED = 6;
+  // ERROR_REASON_TOO_LARGE means the message is bigger than the limit; the request is not read.
+  ERROR_REASON_TOO_LARGE = 7;
+  // ERROR_REASON_UNAVAILABLE means the control-plane store could not serve the call; retry later.
+  ERROR_REASON_UNAVAILABLE = 8;
+  // ERROR_REASON_INTERNAL means a bug or corrupt state; the cause is logged, not returned.
+  ERROR_REASON_INTERNAL = 9;
+}
+
+// ApiError is the structured detail of a failed Admin API call: the gRPC status carries it in its
+// details and the REST body in `details`. It names the resource and never repeats what the caller
+// sent, so a secret, file content or a path in a request cannot come back in an error.
+message ApiError {
+  // reason says what went wrong.
+  ErrorReason reason = 1 [(buf.validate.field).enum.defined_only = true];
+  // resource is the resource name the failure concerns (empty when none).
+  string resource = 2 [(buf.validate.field).string.max_len = 512];
+  // field is the request field that is not valid, for INVALID_ARGUMENT (a proto field path).
+  string field = 3 [(buf.validate.field).string.max_len = 256];
+  // request_id is the id of the call, the same one the audit entry and the logs carry.
+  string request_id = 4 [(buf.validate.field).string.pattern = "^([0-9A-HJKMNP-TV-Z]{26})?$"];
+  // retry_after is how long to wait before retrying, set with THROTTLED and UNAVAILABLE.
+  google.protobuf.Duration retry_after = 5 [(buf.validate.field).duration = {
+    gte: {}
+    lte: {seconds: 3600}
+  }];
 }

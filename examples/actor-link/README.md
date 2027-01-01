@@ -59,3 +59,9 @@ wc -l /tmp/center.ndjson                                                        
 ## Docs
 
 [Cluster configuration](../../docs/configuration.md#cluster-node-to-node-actors), [nodes talk as actors](../../docs/operations.md#nodes-talk-as-actors), [actors](../../docs/actors.md), [use cases](../../docs/use-cases.md#reliable-delivery-across-a-crash).
+
+## Run it yourself
+
+- The whole example, narrated (each step, request, response and metrics are printed): `bash examples/actor-link/test.sh`. Its logs and outputs stay in `target/examples/actor-link/`; `QUIET=1` prints one line.
+- For the leader and a worker in separate terminals: `scripts/tributary.sh start-leader`, `scripts/tributary.sh apply-demo`, `scripts/tributary.sh start-worker`, then `scripts/tributary.sh logs` and `scripts/tributary.sh status`. Stop with `scripts/tributary.sh stop all`.
+- All examples: `examples/test_all.sh` (`--list`, `--resume`). See [getting started](../../docs/getting-started.md).

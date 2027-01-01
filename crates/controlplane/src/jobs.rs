@@ -17,6 +17,8 @@ use tributary_proto::fleet::v1::{
     rollout_policy::Strategy, HealthGate, Job, JobResult, JobState, Rolling, RolloutPolicy,
 };
 
+use tributary_kernel::backoff_ceiling;
+
 use crate::{Store, StoreError};
 
 /// How long a job keeps applying when it names no `ttl`.
@@ -109,9 +111,11 @@ pub async fn create_with_id(
 
 /// Deletes the job and everything kept for it (state and results); returns whether it existed.
 pub(crate) async fn delete(store: &Store, id: &str) -> Result<bool, StoreError> {
-    let existed = store.remove(&job_key(id)).await? > 0;
+    // The job object is what listings and retention find the rest through, so it goes last: a
+    // failure part way leaves a job that a later pass deletes completely.
     store.remove(&state_key(id)).await?;
     store.remove(&format!("job-results/{id}")).await?;
+    let existed = store.remove(&job_key(id)).await? > 0;
     crate::catalog::touch(store, &format!("job {id}")).await?;
     Ok(existed)
 }
@@ -127,8 +131,28 @@ pub fn kind_label(spec: &Spec) -> &'static str {
     }
 }
 
-/// The job with its current counts and state at `now_ms`.
+/// The job with its current counts and state at `now_ms`, and how many of the first
+/// [`UNREACHED_SCAN`] enrolled nodes it still waits for.
 pub async fn get(store: &Store, id: &str, now_ms: u64) -> Result<Option<Job>, StoreError> {
+    load(store, id, now_ms, true).await
+}
+
+/// The job as a list shows it: [`get`] without counting unreached nodes, which reads node records
+/// and would make a page cost the size of the fleet.
+pub(crate) async fn summary(
+    store: &Store,
+    id: &str,
+    now_ms: u64,
+) -> Result<Option<Job>, StoreError> {
+    load(store, id, now_ms, false).await
+}
+
+async fn load(
+    store: &Store,
+    id: &str,
+    now_ms: u64,
+    count_unreached: bool,
+) -> Result<Option<Job>, StoreError> {
     let Some((_, mut op)) = store.latest::<Job>(&job_key(id)).await? else {
         return Ok(None);
     };
@@ -155,7 +179,7 @@ pub async fn get(store: &Store, id: &str, now_ms: u64) -> Result<Option<Job>, St
         if seen.is_empty() {
             op.pending = 1;
         }
-    } else {
+    } else if count_unreached {
         op.unreached = unreached(store, &op, &seen).await?;
     }
     let outstanding = op.pending + op.granted;
@@ -177,23 +201,24 @@ pub async fn get(store: &Store, id: &str, now_ms: u64) -> Result<Option<Job>, St
 /// Result key node name of a control-plane job.
 pub(crate) const LEADER: &str = "leader";
 
-/// Enrolled, unrevoked nodes whose labels the selector matches that never checked in for the job.
-/// Selectors on self-reported facts cannot be judged for a node that never reported, so those
-/// nodes are not counted.
+/// How many enrolled nodes `unreached` looks at: its cost is this many node records, however large
+/// the fleet is, so a fleet larger than this has more waiting nodes than the count says.
+pub const UNREACHED_SCAN: usize = 1000;
+
+/// Enrolled, unrevoked nodes among the first [`UNREACHED_SCAN`] (by id) whose labels the selector
+/// matches that never checked in for the job. Selectors on self-reported facts cannot be judged
+/// for a node that never reported, so those nodes are not counted.
 async fn unreached(
     store: &Store,
     job: &Job,
     seen: &std::collections::BTreeSet<String>,
 ) -> Result<u32, StoreError> {
     let selector = job.selector.clone().unwrap_or_default();
-    let nodes = match crate::identity::nodes(store).await {
-        Ok(n) => n,
-        Err(crate::identity::IdentityError::Store(e)) => return Err(e),
-        // Listing nodes never refuses; there is nothing to count if it did.
-        Err(_) => return Ok(0),
-    };
     let mut count = 0;
-    for n in nodes {
+    for id in store.names_after("nodes", "", UNREACHED_SCAN).await? {
+        let Some(n) = crate::identity::get(store, &id).await? else {
+            continue;
+        };
         if n.revoked || seen.contains(&n.node_id) {
             continue;
         }
@@ -287,17 +312,6 @@ pub async fn retry(store: &Store, id: &str, now_ms: u64) -> Result<Retried, Stor
     })
 }
 
-/// Every job, oldest first (ULIDs sort by time).
-pub async fn list(store: &Store, now_ms: u64) -> Result<Vec<Job>, StoreError> {
-    let mut out = Vec::new();
-    for id in store.children("jobs").await? {
-        if let Some(op) = get(store, &id, now_ms).await? {
-            out.push(op);
-        }
-    }
-    Ok(out)
-}
-
 /// Where a job runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -339,7 +353,12 @@ pub(crate) fn node_task(spec: &Spec) -> Option<(TaskKind, task::Action)> {
 
 /// Wait before a failed node tries again: 5 s after the first failure, doubling, at most 5 minutes.
 pub(crate) fn backoff_ms(attempts: u32) -> u64 {
-    (5_000u64 << attempts.saturating_sub(1).min(16)).min(300_000)
+    let wait = backoff_ceiling(
+        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(300),
+        attempts,
+    );
+    u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// How many grants one node may get before the job gives up on it.
@@ -406,13 +425,29 @@ pub(crate) async fn record_result(
     })
 }
 
-/// What each node reported for the job, by node id.
-pub async fn results(store: &Store, job: &str) -> Result<Vec<JobResult>, StoreError> {
+/// What `node` reported for `job`.
+pub(crate) async fn result_of(
+    store: &Store,
+    job: &str,
+    node: &str,
+) -> Result<Option<JobResult>, StoreError> {
+    Ok(store
+        .latest::<JobResult>(&result_key(job, node))
+        .await?
+        .map(|(_, r)| r))
+}
+
+/// The collection of a job's results, by node id.
+pub(crate) fn results_prefix(job: &str) -> String {
+    format!("job-results/{job}")
+}
+
+/// Every result of the job, by node id (tests read whole collections; the API pages).
+#[cfg(test)]
+pub(crate) async fn results(store: &Store, job: &str) -> Result<Vec<JobResult>, StoreError> {
     let mut out = Vec::new();
-    for node in store.children(&format!("job-results/{job}")).await? {
-        if let Some((_, r)) = store.latest::<JobResult>(&result_key(job, &node)).await? {
-            out.push(r);
-        }
+    for node in store.children(&results_prefix(job)).await? {
+        out.extend(result_of(store, job, &node).await?);
     }
     Ok(out)
 }
@@ -531,6 +566,15 @@ mod tests {
         crate::identity::enroll(s, &token, node, 1).await.unwrap();
     }
 
+    #[test]
+    fn a_failed_node_waits_5_seconds_doubling_to_5_minutes() {
+        let waits: Vec<u64> = [0, 1, 2, 3, 6, 7, 40].map(backoff_ms).into();
+        assert_eq!(
+            waits,
+            [5_000, 5_000, 10_000, 20_000, 160_000, 300_000, 300_000]
+        );
+    }
+
     #[tokio::test]
     async fn enrolled_matching_nodes_that_never_checked_in_are_unreached() {
         let s = store();
@@ -566,6 +610,142 @@ mod tests {
         assert_eq!(get(&s, &id, 12).await.unwrap().unwrap().unreached, 1);
         crate::identity::revoke(&s, "e2").await.unwrap();
         assert_eq!(get(&s, &id, 13).await.unwrap().unwrap().unreached, 0);
+    }
+
+    /// An in-memory store that refuses to delete anything under a path part, once told to.
+    #[derive(Debug, Default)]
+    struct RefuseDelete {
+        inner: InMemory,
+        part: std::sync::Mutex<Option<String>>,
+    }
+
+    impl std::fmt::Display for RefuseDelete {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("RefuseDelete")
+        }
+    }
+
+    #[tonic::async_trait]
+    impl object_store::ObjectStore for RefuseDelete {
+        async fn put_opts(
+            &self,
+            location: &object_store::path::Path,
+            payload: object_store::PutPayload,
+            opts: object_store::PutOptions,
+        ) -> object_store::Result<object_store::PutResult> {
+            self.inner.put_opts(location, payload, opts).await
+        }
+
+        async fn put_multipart_opts(
+            &self,
+            location: &object_store::path::Path,
+            opts: object_store::PutMultipartOptions,
+        ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+            self.inner.put_multipart_opts(location, opts).await
+        }
+
+        async fn get_opts(
+            &self,
+            location: &object_store::path::Path,
+            options: object_store::GetOptions,
+        ) -> object_store::Result<object_store::GetResult> {
+            self.inner.get_opts(location, options).await
+        }
+
+        async fn get_ranges(
+            &self,
+            location: &object_store::path::Path,
+            ranges: &[std::ops::Range<u64>],
+        ) -> object_store::Result<Vec<bytes::Bytes>> {
+            self.inner.get_ranges(location, ranges).await
+        }
+
+        fn delete_stream(
+            &self,
+            locations: futures::stream::BoxStream<
+                'static,
+                object_store::Result<object_store::path::Path>,
+            >,
+        ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::path::Path>>
+        {
+            use futures::StreamExt;
+            let part = self.part.lock().unwrap().clone();
+            let allowed = locations.map(move |l| match (l, &part) {
+                (Ok(l), Some(part)) if l.as_ref().contains(part.as_str()) => {
+                    Err(object_store::Error::Generic {
+                        store: "RefuseDelete",
+                        source: "delete refused".into(),
+                    })
+                }
+                (l, _) => l,
+            });
+            self.inner.delete_stream(allowed.boxed())
+        }
+
+        fn list(
+            &self,
+            prefix: Option<&object_store::path::Path>,
+        ) -> futures::stream::BoxStream<'static, object_store::Result<object_store::ObjectMeta>>
+        {
+            self.inner.list(prefix)
+        }
+
+        async fn list_with_delimiter(
+            &self,
+            prefix: Option<&object_store::path::Path>,
+        ) -> object_store::Result<object_store::ListResult> {
+            self.inner.list_with_delimiter(prefix).await
+        }
+
+        async fn copy_opts(
+            &self,
+            from: &object_store::path::Path,
+            to: &object_store::path::Path,
+            options: object_store::CopyOptions,
+        ) -> object_store::Result<()> {
+            self.inner.copy_opts(from, to, options).await
+        }
+
+        async fn rename_opts(
+            &self,
+            from: &object_store::path::Path,
+            to: &object_store::path::Path,
+            options: object_store::RenameOptions,
+        ) -> object_store::Result<()> {
+            self.inner.rename_opts(from, to, options).await
+        }
+    }
+
+    #[tokio::test]
+    async fn a_delete_that_fails_part_way_leaves_the_job_for_the_next_pass_to_finish() {
+        let backend = Arc::new(RefuseDelete::default());
+        let s = Store::new(backend.clone(), "tenants/acme");
+        let job = create(
+            &s,
+            Job {
+                spec: Some(specs::restart()),
+                ..Default::default()
+            },
+            10,
+        )
+        .await
+        .unwrap();
+        let id = id_of(&job.name).to_owned();
+        s.create(&state_key(&id), 1, &RolloutState::default())
+            .await
+            .unwrap();
+        s.create(&format!("job-results/{id}/n1"), 1, &RolloutState::default())
+            .await
+            .unwrap();
+        *backend.part.lock().unwrap() = Some("job-results".into());
+        assert!(delete(&s, &id).await.is_err());
+        // Listings and retention still find it, so a later pass can finish.
+        assert_eq!(s.children("jobs").await.unwrap(), std::slice::from_ref(&id));
+        *backend.part.lock().unwrap() = None;
+        assert!(delete(&s, &id).await.unwrap());
+        assert!(s.children("jobs").await.unwrap().is_empty());
+        assert!(s.children("job-results").await.unwrap().is_empty());
+        assert!(s.children("job-states").await.unwrap().is_empty());
     }
 
     #[test]

@@ -23,6 +23,17 @@ pub fn drop_label(r: DropReason) -> &'static str {
     }
 }
 
+/// Every reason an event can be dropped for (all but the never-recorded `Unspecified`): the closed
+/// set of the `reason` label, so counters can start at zero.
+pub const DROP_REASONS: [DropReason; 6] = [
+    DropReason::DropReasonFiltered,
+    DropReason::DropReasonInvalid,
+    DropReason::DropReasonOverflow,
+    DropReason::DropReasonSinkFailed,
+    DropReason::DropReasonShutdown,
+    DropReason::DropReasonAggregated,
+];
+
 /// What a function did with an event. There is no "nothing" case: dropping is explicit.
 ///
 /// # Examples
@@ -77,6 +88,19 @@ impl TransformResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A reason added to the proto without joining the closed set would start without its zero.
+    #[test]
+    fn the_closed_set_holds_every_recordable_reason_once() {
+        let known: Vec<DropReason> = (1..64)
+            .filter_map(|n| DropReason::try_from(n).ok())
+            .collect();
+        assert_eq!(known.len(), DROP_REASONS.len());
+        for r in known {
+            assert_eq!(DROP_REASONS.iter().filter(|d| **d == r).count(), 1, "{r:?}");
+        }
+        assert!(!DROP_REASONS.contains(&DropReason::DropReasonUnspecified));
+    }
 
     #[test]
     fn empty_split_is_a_counted_drop() {

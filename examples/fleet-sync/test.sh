@@ -12,14 +12,11 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
-BUILD_LOG="$(cargo build --quiet -p tributary --manifest-path "$ROOT/Cargo.toml" 2>&1)" || { echo "$BUILD_LOG" >&2; echo "FAIL: build" >&2; exit 1; }
-BIN="$TARGET/debug/tributary"
-WORK="$(mktemp -d)"
+. "$HERE/../lib.sh"
+build_binary
+ex_begin fleet-sync "Fleet sync, real processes: a control-plane node serves groups and config fragments from an object store (a directory);"
 LEADER=""; AGENT=""
-trap 'for p in $AGENT $LEADER; do kill -9 "$p" 2>/dev/null || true; done; rm -rf "$WORK"' EXIT
-fail() { echo "FAIL: $*" >&2; [ -f "$WORK/agent.err" ] && tail -5 "$WORK/agent.err" >&2; exit 1; }
-# Bounded polling of a condition (about 60 s), never a fixed delay.
-wait_for() { local desc="$1"; shift; for _ in $(seq 1 1200); do "$@" && return 0; sleep 0.05; done; fail "timed out waiting for: $desc"; }
+trap 'for p in $AGENT $LEADER; do kill -9 "$p" 2>/dev/null || true; done' EXIT
 
 PORT="$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
 AGENT_PORT="$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
@@ -86,6 +83,7 @@ lines() { [ -f "$OUT" ] && [ "$(wc -l < "$OUT" | tr -d ' ')" = "$1" ]; }
 send() { "$BIN" send-test --endpoint "http://$(agent_otlp)" --count "$1" --batch 100 --service demo | grep -q "sent $1" || fail "send-test $1"; }
 
 # 1. the agent syncs: it starts with no source, is granted the config and serves OTLP.
+step "the agent syncs: it starts with no source, is granted the config and serves OTLP."
 # The first admin token is signed with the node's key file; everything else goes through the API.
 export TRIBUTARY_ADMIN_TOKEN="$("$BIN" fleet token-sign --key-file "$WORK/jwt.pem" --role admin --subject example --ttl 1h)"
 VIEWER="$("$BIN" fleet token-sign --key-file "$WORK/jwt.pem" --role viewer --subject viewer --ttl 1h)"
@@ -95,7 +93,10 @@ TOKEN="$("$BIN" fleet token-create --label role=edge --ttl 1h)"
 
 # Groups and fragments are published through the API too; a viewer may not.
 TRIBUTARY_ADMIN_TOKEN="$VIEWER" "$BIN" fleet apply --fragment "$WORK/fragment.yaml" --group "$WORK/group.yaml" 2>/dev/null && fail "a viewer must not apply"
-"$BIN" fleet apply --fragment "$WORK/fragment.yaml" --group "$WORK/group.yaml" | grep -q "group tenants/tributary/groups/edge" || fail "fleet apply"
+show_cmd "tributary fleet apply --fragment fragment.yaml --group group.yaml"
+"$BIN" fleet apply --fragment "$WORK/fragment.yaml" --group "$WORK/group.yaml" | tee "$WORK/apply.out" | grep -q "group tenants/tributary/groups/edge" || fail "fleet apply"
+note "$(cat "$WORK/apply.out" | tr '\n' ' ')"
+note "the leader log is $WORK/leader.err; watch it with: tail -f $WORK/leader.err"
 "$BIN" fleet apply --fragment "$WORK/fragment.yaml" 2>/dev/null && fail "a fragment version is immutable"
 "$BIN" fleet status | grep -Eq 'group=edge release=[0-9A-Z]{26} state=pending members=0 on_desired=0 failed=0 pending=0' || fail "the new group has a pending release"
 # A paused release grants nothing; resuming makes it pending again.
@@ -107,14 +108,20 @@ wait_for "the agent to apply its granted config" agent_serving
 send 500
 wait_for "500 events written by the synced config" lines 500
 
-"$BIN" fleet nodes | grep -q 'node=agent revoked=false labels=role=edge' || fail "the enrolled node and its labels are not listed"
+show_cmd "tributary fleet nodes"
+"$BIN" fleet nodes | tee "$WORK/nodes.out" | grep -q 'node=agent revoked=false labels=role=edge' || fail "the enrolled node and its labels are not listed"
+note "$(cat "$WORK/nodes.out")"
 done_rollout() { "$BIN" fleet status | grep -Eq 'group=edge release=[0-9A-Z]{26} state=completed members=1 on_desired=1 failed=0 pending=0'; }
 wait_for "the rollout to show complete" done_rollout
+show_cmd "tributary fleet status"
+note "$("$BIN" fleet status)"
+note "agent log: $WORK/agent.err (OTLP at $(agent_otlp)); the agent applied the config it was granted and now serves OTLP"
 # The same API over REST (the router is derived from the proto annotations).
 curl -fsS -H "Authorization: Bearer $TRIBUTARY_ADMIN_TOKEN" "$TRIBUTARY_ADMIN/v1/tenants/tributary/nodes" | grep -q '"name":"tenants/tributary/nodes/agent"' || fail "REST node listing"
 [ "$(curl -s -o /dev/null -w '%{http_code}' "$TRIBUTARY_ADMIN/v1/tenants/tributary/nodes")" = 401 ] || fail "REST without a token must be 401"
 
 # 2. the leader dies hard; the agent notices, keeps its config and keeps ingesting.
+step "the leader dies hard; the agent notices, keeps its config and keeps ingesting."
 kill -9 "$LEADER"; wait "$LEADER" 2>/dev/null || true; LEADER=""
 unreachable() { grep -q 'fleet sync:' "$WORK/agent.err"; }
 wait_for "the agent to report the leader unreachable" unreachable
@@ -122,6 +129,7 @@ send 300
 wait_for "800 events written while the leader is down" lines 800
 
 # 3. the agent restarts while the leader is still down and runs its cached config (no token needed).
+step "the agent restarts while the leader is still down and runs its cached config (no token needed)."
 kill -TERM "$AGENT"; wait "$AGENT" || fail "agent did not stop cleanly"; AGENT=""
 start_agent
 wait_for "the restarted agent to serve from its cache" agent_serving
@@ -129,9 +137,10 @@ send 200
 wait_for "1000 events after restart from cache" lines 1000
 
 # 4. the leader returns; the agent proves itself with its saved secret and takes no new task.
+step "the leader returns; the agent proves itself with its saved secret and takes no new task."
 start_leader
 back() { grep -q 'leader reachable again' "$WORK/agent.out"; }
 wait_for "the agent to reach the returned leader" back
 kill -TERM "$AGENT" "$LEADER"; wait "$AGENT" "$LEADER" || fail "unclean exit"; AGENT=""; LEADER=""
 [ "$(grep -c 'applied .* task' "$WORK/agent.out")" = "0" ] || fail "restarted agent applied a task it already had"
-echo "PASS fleet-sync: granted config applied, 1000 events through the leader outage and a restart from cache"
+pass "granted config applied, 1000 events through the leader outage and a restart from cache"

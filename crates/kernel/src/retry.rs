@@ -15,6 +15,14 @@ fn to_std(d: &prost_types::Duration) -> Duration {
     )
 }
 
+/// The longest wait after `attempt` failures in a row (1 for the first): `initial` doubled per
+/// failure, never above `max`. The one exponential schedule behind every retry in the system;
+/// callers add their own jitter or floor on top.
+pub fn backoff_ceiling(initial: Duration, max: Duration, attempt: u32) -> Duration {
+    let doublings = attempt.saturating_sub(1).min(31);
+    initial.saturating_mul(1u32 << doublings).min(max)
+}
+
 /// What to do after a failed attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Retry {
@@ -75,11 +83,7 @@ impl RetryPolicyExt for RetryPolicy {
             Failure::Permanent => Retry::GiveUp,
             Failure::Transient if attempt >= self.max_attempts() => Retry::GiveUp,
             Failure::Transient => {
-                let exp = attempt.saturating_sub(1).min(31);
-                let ceiling = self
-                    .initial_backoff()
-                    .saturating_mul(1u32 << exp)
-                    .min(self.max_backoff());
+                let ceiling = backoff_ceiling(self.initial_backoff(), self.max_backoff(), attempt);
                 Retry::After(ceiling.mul_f64(jitter.clamp(0.0, 1.0)))
             }
         }
@@ -126,6 +130,26 @@ mod tests {
     }
 
     #[test]
+    fn the_ceiling_doubles_per_failure_up_to_the_cap() {
+        let at = |n| backoff_ceiling(Duration::from_secs(5), Duration::from_secs(300), n);
+        assert_eq!(at(0), Duration::from_secs(5));
+        assert_eq!(at(1), Duration::from_secs(5));
+        assert_eq!(at(2), Duration::from_secs(10));
+        assert_eq!(at(7), Duration::from_secs(300));
+        assert_eq!(at(u32::MAX), Duration::from_secs(300));
+    }
+
+    proptest! {
+        /// Oracle: min(initial * 2^(n-1), max) in wide integers, with no overflow to hide behind.
+        #[test]
+        fn the_ceiling_matches_exact_arithmetic(n in 0u32..80, initial_ms in 1u64..10_000, cap_ms in 1u64..1_000_000) {
+            let want = (u128::from(initial_ms) << n.saturating_sub(1).min(60)).min(u128::from(cap_ms));
+            let got = backoff_ceiling(Duration::from_millis(initial_ms), Duration::from_millis(cap_ms), n);
+            prop_assert_eq!(got.as_millis(), want);
+        }
+    }
+
+    #[test]
     fn full_jitter_bounds_the_delay_by_the_exponential_ceiling() {
         let p = policy();
         assert_eq!(
@@ -156,5 +180,27 @@ mod tests {
                 Retry::GiveUp => prop_assert!(attempt >= max),
             }
         }
+    }
+
+    #[test]
+    fn configured_backoffs_are_used_and_unset_or_negative_ones_fall_back() {
+        let d = |seconds, nanos| Some(prost_types::Duration { seconds, nanos });
+        let p = RetryPolicy {
+            initial_backoff: d(0, 250_000_000),
+            max_backoff: d(2, 0),
+            ..Default::default()
+        };
+        assert_eq!(p.initial_backoff(), Duration::from_millis(250));
+        assert_eq!(p.max_backoff(), Duration::from_secs(2));
+        let unset = RetryPolicy::default();
+        assert_eq!(unset.initial_backoff(), Duration::from_millis(100));
+        assert_eq!(unset.max_backoff(), Duration::from_secs(30));
+        let negative = RetryPolicy {
+            initial_backoff: d(-1, 0),
+            max_backoff: d(0, 0),
+            ..Default::default()
+        };
+        assert_eq!(negative.initial_backoff(), Duration::from_millis(100));
+        assert_eq!(negative.max_backoff(), Duration::from_secs(30));
     }
 }

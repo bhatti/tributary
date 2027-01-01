@@ -33,7 +33,7 @@
     "application/json"
   ],
   "paths": {
-    "/v1/{name}": {
+    "/v1/{name_1}": {
       "get": {
         "summary": "Get a software release",
         "description": "Returns one registered release. Needs the viewer role.",
@@ -54,7 +54,7 @@
         },
         "parameters": [
           {
-            "name": "name",
+            "name": "name_1",
             "description": "name is the resource name.",
             "in": "path",
             "required": true,
@@ -64,6 +64,40 @@
         ],
         "tags": [
           "Software"
+        ]
+      }
+    },
+    "/v1/{name}": {
+      "get": {
+        "summary": "Get a node",
+        "description": "Returns one enrolled node with its labels. Needs the viewer role.",
+        "operationId": "GetNode",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/Node"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "description": "name is the node resource name.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+/nodes/[^/]+"
+          }
+        ],
+        "tags": [
+          "Nodes"
         ]
       }
     },
@@ -147,7 +181,21 @@
           },
           {
             "name": "pageToken",
-            "description": "page_token continues a previous listing.",
+            "description": "page_token continues a previous listing; it is only valid with the same request.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "filter keeps matching entries: terms `field = \"value\"` joined by AND, with field one of\n`caller` and `method` (the full gRPC method name).",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "order_by is empty or `name`: oldest first, since entry ids are ULIDs (see ListNodesRequest).",
             "in": "query",
             "required": false,
             "type": "string"
@@ -238,7 +286,21 @@
           },
           {
             "name": "pageToken",
-            "description": "page_token continues a previous listing.",
+            "description": "page_token continues a previous listing; it is only valid with the same request.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "filter keeps matching items: terms `field = \"value\"` joined by AND, with field one of\n`revoked` (\"true\" or \"false\") and `labels.\u003ckey\u003e`.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "order_by is empty or `name`: ascending by resource name, the order object stores list in (a\ndescending order would read the whole listing, which a page never does).",
             "in": "query",
             "required": false,
             "type": "string"
@@ -287,7 +349,21 @@
           },
           {
             "name": "pageToken",
-            "description": "page_token continues a previous listing.",
+            "description": "page_token continues a previous listing; it is only valid with the same request.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "filter keeps matching items: terms `field = \"value\"` joined by AND, with field `sha256`.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "order_by is empty or `name`: ascending by resource name (see ListNodesRequest).",
             "in": "query",
             "required": false,
             "type": "string"
@@ -342,6 +418,13 @@
             "in": "query",
             "required": true,
             "type": "string"
+          },
+          {
+            "name": "requestId",
+            "description": "request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID.",
+            "in": "query",
+            "required": false,
+            "type": "string"
           }
         ],
         "tags": [
@@ -383,6 +466,10 @@
         "resource": {
           "type": "string",
           "description": "resource is the resource name the call acted on."
+        },
+        "requestId": {
+          "type": "string",
+          "description": "request_id is the request id of the call (the `x-request-id` the client sent or the server\nmade), the same one the logs and the response carry."
         }
       },
       "description": "AuditEntry records one mutation made through the admin API. Persisted contract, kept in the\ncontrol-plane store; not an HTTP endpoint."
@@ -405,6 +492,10 @@
           "type": "integer",
           "format": "int64",
           "description": "max_uses is how many distinct nodes may enroll with the token (for pods created from one\nmanifest); 0 means one. Each node still receives its own secret."
+        },
+        "requestId": {
+          "type": "string",
+          "description": "request_id is the id of the token, so a retry of a call whose response was lost is refused as\nalready existing (the secret is shown once and never stored, so it cannot be shown again). A ULID."
         }
       },
       "description": "CreateEnrollmentTokenRequest is the request for CreateEnrollmentToken."
@@ -517,6 +608,12 @@
     },
     "RevokeNodeBody": {
       "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "description": "request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID."
+        }
+      },
       "description": "RevokeNodeRequest is the request for RevokeNode."
     },
     "SoftwareRelease": {

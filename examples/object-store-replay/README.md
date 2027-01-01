@@ -17,3 +17,9 @@ Two real nodes: one archives three events as Parquet, the other replays them tog
 - Limits: `maxObjectBytes` (after decompression), `maxObjectsPerPoll`; metrics: `tributary_source_objects_total{source,result}` (`ok`, `skipped`, `error`) and `tributary_source_scrapes_total` for listings.
 
 See [configuration](../../docs/configuration.md), [use cases](../../docs/use-cases.md) and [operations](../../docs/operations.md).
+
+## Run it yourself
+
+- The whole example, narrated (each step, request, response and metrics are printed): `bash examples/object-store-replay/test.sh`. Its logs and outputs stay in `target/examples/object-store-replay/`; `QUIET=1` prints one line.
+- Start the node alone and read its log and metrics: `scripts/tributary.sh start-data examples/object-store-replay/config.yaml`, then `scripts/tributary.sh logs data-1` and `scripts/tributary.sh metrics data-1`. Send data as the script does (`tributary send-test --endpoint http://<otlp address from the log> --count 1000`). Stop with `scripts/tributary.sh stop all`.
+- All examples: `examples/test_all.sh` (`--list`, `--resume`). See [getting started](../../docs/getting-started.md).

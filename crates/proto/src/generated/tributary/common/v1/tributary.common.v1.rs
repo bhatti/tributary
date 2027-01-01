@@ -7,6 +7,27 @@ pub struct Ulid {
     #[prost(string, tag="1")]
     pub value: ::prost::alloc::string::String,
 }
+/// ApiError is the structured detail of a failed Admin API call: the gRPC status carries it in its
+/// details and the REST body in `details`. It names the resource and never repeats what the caller
+/// sent, so a secret, file content or a path in a request cannot come back in an error.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ApiError {
+    /// reason says what went wrong.
+    #[prost(enumeration="ErrorReason", tag="1")]
+    pub reason: i32,
+    /// resource is the resource name the failure concerns (empty when none).
+    #[prost(string, tag="2")]
+    pub resource: ::prost::alloc::string::String,
+    /// field is the request field that is not valid, for INVALID_ARGUMENT (a proto field path).
+    #[prost(string, tag="3")]
+    pub field: ::prost::alloc::string::String,
+    /// request_id is the id of the call, the same one the audit entry and the logs carry.
+    #[prost(string, tag="4")]
+    pub request_id: ::prost::alloc::string::String,
+    /// retry_after is how long to wait before retrying, set with THROTTLED and UNAVAILABLE.
+    #[prost(message, optional, tag="5")]
+    pub retry_after: ::core::option::Option<::prost_types::Duration>,
+}
 /// ErrorClass classifies every error so callers know how to react.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
@@ -60,6 +81,69 @@ impl ErrorClass {
             "ERROR_CLASS_NOT_FOUND" => Some(Self::ErrorClassNotFound),
             "ERROR_CLASS_FAILED_PRECONDITION" => Some(Self::ErrorClassFailedPrecondition),
             "ERROR_CLASS_INTERNAL" => Some(Self::ErrorClassInternal),
+            _ => None,
+        }
+    }
+}
+/// ErrorReason says why an Admin API call failed, in terms a client can act on. It never carries
+/// request content: the reason, the resource it concerns and a hint are all a caller gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ErrorReason {
+    /// ERROR_REASON_UNSPECIFIED is never returned.
+    ErrorReasonUnspecified = 0,
+    /// ERROR_REASON_INVALID_ARGUMENT means a field of the request is not valid; `field` names it.
+    ErrorReasonInvalidArgument = 1,
+    /// ERROR_REASON_NOT_FOUND means `resource` does not exist (or is not in the caller's tenant).
+    ErrorReasonNotFound = 2,
+    /// ERROR_REASON_ALREADY_EXISTS means `resource` exists already.
+    ErrorReasonAlreadyExists = 3,
+    /// ERROR_REASON_ABORTED means `resource` changed since it was read (etag mismatch); read it again.
+    ErrorReasonAborted = 4,
+    /// ERROR_REASON_FAILED_PRECONDITION means the request is valid but `resource` is not in a state
+    /// that allows it.
+    ErrorReasonFailedPrecondition = 5,
+    /// ERROR_REASON_THROTTLED means the tenant's request quota is used up; retry after `retry_after`.
+    ErrorReasonThrottled = 6,
+    /// ERROR_REASON_TOO_LARGE means the message is bigger than the limit; the request is not read.
+    ErrorReasonTooLarge = 7,
+    /// ERROR_REASON_UNAVAILABLE means the control-plane store could not serve the call; retry later.
+    ErrorReasonUnavailable = 8,
+    /// ERROR_REASON_INTERNAL means a bug or corrupt state; the cause is logged, not returned.
+    ErrorReasonInternal = 9,
+}
+impl ErrorReason {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::ErrorReasonUnspecified => "ERROR_REASON_UNSPECIFIED",
+            Self::ErrorReasonInvalidArgument => "ERROR_REASON_INVALID_ARGUMENT",
+            Self::ErrorReasonNotFound => "ERROR_REASON_NOT_FOUND",
+            Self::ErrorReasonAlreadyExists => "ERROR_REASON_ALREADY_EXISTS",
+            Self::ErrorReasonAborted => "ERROR_REASON_ABORTED",
+            Self::ErrorReasonFailedPrecondition => "ERROR_REASON_FAILED_PRECONDITION",
+            Self::ErrorReasonThrottled => "ERROR_REASON_THROTTLED",
+            Self::ErrorReasonTooLarge => "ERROR_REASON_TOO_LARGE",
+            Self::ErrorReasonUnavailable => "ERROR_REASON_UNAVAILABLE",
+            Self::ErrorReasonInternal => "ERROR_REASON_INTERNAL",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ERROR_REASON_UNSPECIFIED" => Some(Self::ErrorReasonUnspecified),
+            "ERROR_REASON_INVALID_ARGUMENT" => Some(Self::ErrorReasonInvalidArgument),
+            "ERROR_REASON_NOT_FOUND" => Some(Self::ErrorReasonNotFound),
+            "ERROR_REASON_ALREADY_EXISTS" => Some(Self::ErrorReasonAlreadyExists),
+            "ERROR_REASON_ABORTED" => Some(Self::ErrorReasonAborted),
+            "ERROR_REASON_FAILED_PRECONDITION" => Some(Self::ErrorReasonFailedPrecondition),
+            "ERROR_REASON_THROTTLED" => Some(Self::ErrorReasonThrottled),
+            "ERROR_REASON_TOO_LARGE" => Some(Self::ErrorReasonTooLarge),
+            "ERROR_REASON_UNAVAILABLE" => Some(Self::ErrorReasonUnavailable),
+            "ERROR_REASON_INTERNAL" => Some(Self::ErrorReasonInternal),
             _ => None,
         }
     }

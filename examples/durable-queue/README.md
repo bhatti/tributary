@@ -43,3 +43,9 @@ Run the `sed` lines from the repository root. Both nodes use `metricsListen: 127
 ## Docs
 
 [Durable queue](../../docs/configuration.md#durable-queue), [retry](../../docs/configuration.md#retry), [dead letters](../../docs/configuration.md#dead-letters), [persistent sink queue](../../docs/operations.md#persistent-sink-queue), [use cases](../../docs/use-cases.md#reliable-delivery-across-a-crash).
+
+## Run it yourself
+
+- The whole example, narrated (each step, request, response and metrics are printed): `bash examples/durable-queue/test.sh`. Its logs and outputs stay in `target/examples/durable-queue/`; `QUIET=1` prints one line.
+- For the leader and a worker in separate terminals: `scripts/tributary.sh start-leader`, `scripts/tributary.sh apply-demo`, `scripts/tributary.sh start-worker`, then `scripts/tributary.sh logs` and `scripts/tributary.sh status`. Stop with `scripts/tributary.sh stop all`.
+- All examples: `examples/test_all.sh` (`--list`, `--resume`). See [getting started](../../docs/getting-started.md).

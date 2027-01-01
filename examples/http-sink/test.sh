@@ -10,15 +10,18 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
-BUILD_LOG="$(cargo build --quiet -p tributary --manifest-path "$ROOT/Cargo.toml" 2>&1)" || { echo "$BUILD_LOG" >&2; echo "FAIL: build" >&2; exit 1; }
-BIN="$TARGET/debug/tributary"
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"; for p in ${PID:-} ${RECV:-}; do kill "$p" 2>/dev/null || true; done' EXIT
-fail() { echo "FAIL: $*" >&2; exit 1; }
+. "$HERE/../lib.sh"
+build_binary
+ex_begin http-sink "The HTTP sink: one node ships the same events to four destination formats (Splunk HEC, Elasticsearch bulk, Loki push, Prometheus remote write); a stand-in receiver records each request and the checks follow the destinations' APIs, not the encoder."
+trap 'for p in ${PID:-} ${RECV:-}; do kill "$p" 2>/dev/null || true; done' EXIT
 
-"$BIN" validate --config "$HERE/config.yaml" | grep -q '^OK' || fail "config rejected"
+step "validate the config"
+show_cmd "tributary validate --config examples/http-sink/config.yaml"
+"$BIN" validate --config "$HERE/config.yaml" | tee "$WORK/validate.out" | grep -q '^OK' || fail "config rejected"
+note "$(cat "$WORK/validate.out")"
 PORT="$(python3 -I -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 
+step "start a stand-in receiver (python stdlib): answers 204 to every POST and records path, headers and body"
 # The receiver: answers 204 to every POST and keeps path, headers and body of each in $WORK/req-N.
 cat > "$WORK/receiver.py" <<'PY'
 import http.server, sys
@@ -42,19 +45,31 @@ RECV=$!
 
 sed -e "s|127.0.0.1:9464|127.0.0.1:0|" -e "s|127.0.0.1:8088|127.0.0.1:0|" -e "s|127.0.0.1:8125|127.0.0.1:0|" -e "s|127.0.0.1:9900|127.0.0.1:$PORT|" \
   "$HERE/config.yaml" > "$WORK/run.yaml"
+step "start the node"
+show_cmd "tributary run --config examples/http-sink/config.yaml"
 mkfifo "$WORK/stdout"
 "$BIN" run --config "$WORK/run.yaml" > "$WORK/stdout" 2> "$WORK/stderr" &
 PID=$!
 exec 3< "$WORK/stdout"
-HTTP=""; SD=""
+HTTP=""; SD=""; METRICS=""
 while read -r line <&3; do
+  echo "$line" >> "$WORK/node.out"
   case "$line" in
     *source=logs\ http=*)    HTTP="${line##*http=}";;
     *source=metrics\ statsd=*) SD="${line##*statsd=}";;
+    *metrics=*)              METRICS="${line##*metrics=}";;
     ready)                   break;;
   esac
 done
 [ -n "$HTTP" ] && [ -n "$SD" ] || fail "node did not report its addresses"
+note "node log lines: $(tr '\n' ' ' < "$WORK/node.out")"
+note "metrics http://$METRICS/metrics"
+note "HTTP source $HTTP, StatsD UDP $SD, receiver 127.0.0.1:$PORT, node log $WORK/stderr, recorded requests $WORK/recv/req-N"
+
+step "send one log event over HTTP and one counter over StatsD"
+show_cmd "curl -X POST http://$HTTP/v1/events -d '{\"message\":\"disk almost full\",\"host\":\"web1\"}'"
+note "statsd datagram: jobs.done:7|c|#queue:a"
+T0="$(now)"
 
 curl -fsS -X POST "http://$HTTP/v1/events" -d '{"message":"disk almost full","host":"web1"}' > /dev/null || fail "log post"
 python3 -I - "${SD%:*}" "${SD##*:}" <<'PY' || fail "statsd send"
@@ -68,6 +83,9 @@ for _ in $(seq 1 600); do
 done
 [ "$(ls "$WORK/recv" | grep -c '^req-[0-9]*$')" -eq 4 ] || fail "want 4 requests, got: $(ls "$WORK/recv")"
 
+T1="$(now)"
+step "check the 4 recorded requests against the destination APIs"
+for f in "$WORK"/recv/req-?; do note "$(head -1 "$f")  ($(wc -c < "$f" | tr -d ' ') bytes)"; done
 python3 -I - "$WORK/recv" <<'PY' || fail "wire format"
 import ast, glob, gzip, json, sys
 reqs = {}
@@ -133,10 +151,15 @@ for num, v in fields(series):
         s = dict(fields(v)); samples.append(struct.unpack("<d", s[1])[0])
 assert labels == {"__name__": "jobs_done", "queue": "a"} and samples == [7.0], (labels, samples)
 PY
+rate_line "events fanned out to 4 destinations (4 requests)" 4 "$(python3 -I -c "print(max($T1-$T0,0.001))")"
+metrics_table "http://$METRICS/metrics" 'events_(received|sent|dropped)_total'
+note "errors/drops: none (the receiver answered 204 to all four)"
 
+step "stop the node with SIGTERM"
 kill -TERM "$PID"
 STOPPED=0
 while read -r line <&3; do [ "$line" = "stopped cleanly" ] && STOPPED=1; done
 wait "$PID" || fail "node exit code $?"
+PID=""
 [ "$STOPPED" = 1 ] || fail "no clean stop"
-echo "PASS http-sink: Splunk HEC, Elasticsearch bulk, Loki push (gzip) and Prometheus remote write bodies checked on the wire, clean drain"
+pass "Splunk HEC, Elasticsearch bulk, Loki push (gzip) and Prometheus remote write bodies checked on the wire, clean drain"

@@ -15,39 +15,49 @@ fn at(ms: u64) -> Timestamp {
     }
 }
 
-fn millis(t: Option<&Timestamp>) -> u64 {
-    t.map_or(0, |t| t.seconds as u64 * 1000 + t.nanos as u64 / 1_000_000)
-}
-
-/// Appends an audit entry for a call.
+/// Appends an audit entry for a call. `request_id` is the id the logs and the response carry.
 pub async fn audit(
     store: &Store,
     caller: &str,
     method: &str,
     resource: &str,
+    request_id: &str,
     now_ms: u64,
 ) -> Result<(), StoreError> {
-    let id = ulid::Ulid::new().to_string();
+    // The id carries the call's time, so entries list in the order the calls were made.
+    let id = ulid::Ulid::from_parts(now_ms, ulid::Ulid::new().random()).to_string();
     let entry = AuditEntry {
         id: id.clone(),
         time: Some(at(now_ms)),
         caller: caller.to_owned(),
         method: method.to_owned(),
         resource: resource.to_owned(),
+        request_id: request_id.to_owned(),
     };
-    store.create(&format!("audit/{id}"), 1, &entry).await
+    store.create(&audit_key(&id), 1, &entry).await
 }
 
-/// All audit entries, oldest first (by time, then id).
-pub async fn audit_entries(store: &Store) -> Result<Vec<AuditEntry>, StoreError> {
+pub(crate) const PREFIX: &str = "audit";
+
+fn audit_key(id: &str) -> String {
+    format!("{PREFIX}/{id}")
+}
+
+/// The entry `id`.
+pub(crate) async fn get(store: &Store, id: &str) -> Result<Option<AuditEntry>, StoreError> {
+    Ok(store
+        .latest::<AuditEntry>(&audit_key(id))
+        .await?
+        .map(|(_, e)| e))
+}
+
+#[cfg(test)]
+pub(crate) async fn all(store: &Store) -> Vec<AuditEntry> {
     let mut out = Vec::new();
-    for id in store.children("audit").await? {
-        if let Some((_, e)) = store.latest::<AuditEntry>(&format!("audit/{id}")).await? {
-            out.push(e);
-        }
+    for id in store.children(PREFIX).await.unwrap() {
+        out.extend(get(store, &id).await.unwrap());
     }
-    out.sort_by(|a, b| (millis(a.time.as_ref()), &a.id).cmp(&(millis(b.time.as_ref()), &b.id)));
-    Ok(out)
+    out
 }
 
 #[cfg(test)]
@@ -59,18 +69,23 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn audit_entries_are_kept_in_order() {
+    async fn audit_entries_are_kept_in_order_with_their_request_id() {
         let s = Store::new(Arc::new(InMemory::new()), "tenants/acme");
-        audit(&s, "u1", "/m/A", "tenants/acme/nodes/n1", 1)
+        let (r1, r2) = ("01JABCDEFGHJKMNPQRSTVWXYZ0", "01JABCDEFGHJKMNPQRSTVWXYZ1");
+        audit(&s, "u1", "/m/A", "tenants/acme/nodes/n1", r1, 1)
             .await
             .unwrap();
-        audit(&s, "u2", "/m/B", "", 2).await.unwrap();
-        let all = audit_entries(&s).await.unwrap();
+        audit(&s, "u2", "/m/B", "", r2, 2).await.unwrap();
+        let all = all(&s).await;
         assert_eq!(all.len(), 2);
         assert_eq!(
-            (all[0].method.as_str(), all[0].caller.as_str()),
-            ("/m/A", "u1")
+            (
+                all[0].method.as_str(),
+                all[0].caller.as_str(),
+                all[0].request_id.as_str()
+            ),
+            ("/m/A", "u1", r1)
         );
-        assert_eq!(all[1].caller, "u2");
+        assert_eq!(all[1].request_id, r2);
     }
 }

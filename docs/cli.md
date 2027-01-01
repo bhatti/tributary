@@ -9,7 +9,8 @@
 | `validate` | Validate a config file |
 | `preview` | Compose the config a node would get (offline) |
 | `dlq summary`, `dlq replay` | Inspect and replay dead letters |
-| `usage report` | Events and bytes per source and sink over a period, from a Prometheus-compatible API |
+| `top` | Per-stage events/s, MiB/s, errors, drops, queue, p50/p99 and saturation of a node, the bottleneck marked; a leader's heartbeat rate and shed counts |
+| `usage report` | Events and bytes per window, stage, group or node over a time range, from the control plane |
 | `send-test` | Send synthetic OTLP logs |
 | `gateway-token` | Sign a gateway token for a thin worker |
 | `fleet ...` | Manage the fleet through the Admin API |
@@ -55,7 +56,9 @@ tributary validate --config node.yaml
 tributary preview --group prod.yaml --fragment ingest.yaml --label fleet=acme --label env=prod
 ```
 
-`tributary usage report --prometheus URL [--period 24h]`: per source and sink events and bytes over the period (a Prometheus duration such as `30m`, `7d`), read with `increase()` from the query API; exit 1 with the API's message when a query fails ([usage accounting](operations.md#usage-accounting)).
+`tributary top (--endpoint HOST:PORT | --prometheus URL) [--interval 5] [--watch N]`: reads the node's `/metrics` twice, `--interval` seconds apart (or the same series from a Prometheus server at two instants) and prints one row per stage; `--watch N` prints again every N seconds. The reading guide and the matching PromQL are in [Find the bottleneck](operations.md#find-the-bottleneck). `scripts/tributary.sh top [name]` runs it against a node started by that script.
+
+`tributary usage report [--tenant tributary] [--from now-1h] [--to now] [--group-by stage,kind] [--filter 'stage = "source:web"'] [--desc]` with `--admin`/`--token` as for `fleet`: reads `ListUsage` page by page and prints one row per group (columns `group, node, stage, kind, reason, window, hour, day`) with events, bytes, windows and late windows, then a total. Times are RFC 3339, `now`, or `now-30m|2h|7d`; the range is at most 32 days ([usage accounting](operations.md#usage-accounting)).
 
 `tributary dlq summary FILE`: count dead-lettered events by sink and reason. `tributary dlq replay FILE --endpoint URL [--batch 500] [--skip N]`: resend in order; on refusal it prints the `--skip` value to resume.
 

@@ -10,10 +10,13 @@
 //! - `tributary validate --config FILE`: check a config; exit 0 if valid, 2 if not.
 //! - `tributary dlq summary|replay FILE`: inspect or resend dead-lettered events.
 //! - `tributary send-test --endpoint URL`: send synthetic OTLP logs (a tiny load generator).
+//! - `tributary top --endpoint HOST:PORT`: per-stage rates, latency, saturation and the bottleneck.
 
 mod adapters;
 mod api_tokens;
 mod commands;
+mod fleet_cli;
+mod top;
 mod usage;
 use adapters::supervise;
 use commands::Api;
@@ -138,7 +141,7 @@ enum Command {
         #[arg(long = "capability", default_values_t = ["data".to_string()])]
         capabilities: Vec<String>,
     },
-    /// Report usage (events and bytes in and out) from a Prometheus-compatible query API.
+    /// Report the usage nodes counted (events and bytes in and out), from the control plane.
     Usage {
         #[command(subcommand)]
         action: UsageAction,
@@ -147,6 +150,27 @@ enum Command {
     Dlq {
         #[command(subcommand)]
         action: DlqAction,
+    },
+    /// Per-stage events/s, MiB/s, errors, drops, queue, latency and saturation of a node, with
+    /// the bottleneck marked; for a leader also its heartbeat rate, latency and shed counts.
+    /// Reads the node's `/metrics` (or a Prometheus server) twice, `--interval` apart.
+    Top {
+        /// The node's metrics address, `host:port` of `telemetry.metricsListen` (or a URL).
+        #[arg(
+            long,
+            conflicts_with = "prometheus",
+            required_unless_present = "prometheus"
+        )]
+        endpoint: Option<String>,
+        /// A Prometheus server URL that scrapes the node, for example http://127.0.0.1:9090
+        #[arg(long)]
+        prometheus: Option<String>,
+        /// Seconds between the two samples the rates are computed from.
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=3600))]
+        interval: u64,
+        /// Print again every N seconds until interrupted (the rates then span N seconds).
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3600))]
+        watch: Option<u64>,
     },
     /// Send synthetic OTLP logs to a receiver.
     SendTest {
@@ -173,14 +197,31 @@ enum Command {
 
 #[derive(Subcommand)]
 enum UsageAction {
-    /// Events and bytes accepted by each source and delivered by each sink over a period.
+    /// Events and bytes received by sources, delivered by sinks, dropped and dead-lettered, summed
+    /// per time window as the nodes measured them (a node that was offline shows up in the right
+    /// minute).
     Report {
-        /// Base URL of the query API, for example http://prometheus:9090
+        #[command(flatten)]
+        api: commands::Api,
+        /// Tenant name.
+        #[arg(long, default_value = "tributary")]
+        tenant: String,
+        /// Start of the range: RFC 3339, `now`, or `now-30m` / `now-2h` / `now-7d`.
+        #[arg(long, default_value = "now-1h")]
+        from: String,
+        /// End of the range (at most 32 days after --from).
+        #[arg(long, default_value = "now")]
+        to: String,
+        /// Columns to group by, comma separated: group, node, stage, kind, reason, window, hour, day.
+        #[arg(long, value_delimiter = ',', default_value = "stage,kind")]
+        group_by: Vec<String>,
+        /// Keep matching windows: `stage = "source:web" AND kind = DROPPED` (fields group, node,
+        /// stage, kind, reason).
+        #[arg(long, default_value = "")]
+        filter: String,
+        /// Newest rows first.
         #[arg(long)]
-        prometheus: String,
-        /// Period as a Prometheus duration: 30m, 24h, 7d, 4w.
-        #[arg(long, default_value = "24h")]
-        period: String,
+        desc: bool,
     },
 }
 
@@ -447,10 +488,10 @@ async fn main() -> ExitCode {
                     groups,
                     fragments,
                 },
-        } => commands::fleet_apply(api, groups, fragments).await,
+        } => fleet_cli::fleet_apply(api, groups, fragments).await,
         Command::Fleet {
             action: FleetCommand::Status { api },
-        } => commands::fleet_status(api).await,
+        } => fleet_cli::fleet_status(api).await,
         Command::Fleet {
             action:
                 FleetCommand::Release {
@@ -459,7 +500,7 @@ async fn main() -> ExitCode {
                     group,
                     reason,
                 },
-        } => commands::fleet_release(api, action, group, reason).await,
+        } => fleet_cli::fleet_release(api, action, group, reason).await,
         Command::Fleet {
             action:
                 FleetCommand::TokenCreate {
@@ -468,13 +509,13 @@ async fn main() -> ExitCode {
                     ttl,
                     max_uses,
                 },
-        } => commands::fleet_token_create(api, labels, ttl, max_uses).await,
+        } => fleet_cli::fleet_token_create(api, labels, ttl, max_uses).await,
         Command::Fleet {
             action: FleetCommand::Nodes { api },
-        } => commands::fleet_nodes(api).await,
+        } => fleet_cli::fleet_nodes(api).await,
         Command::Fleet {
             action: FleetCommand::Revoke { api, node_id },
-        } => commands::fleet_revoke(api, node_id).await,
+        } => fleet_cli::fleet_revoke(api, node_id).await,
         Command::Fleet {
             action:
                 FleetCommand::TokenSign {
@@ -483,7 +524,7 @@ async fn main() -> ExitCode {
                     subject,
                     ttl,
                 },
-        } => commands::fleet_token_sign(key_file, role, subject, ttl),
+        } => fleet_cli::fleet_token_sign(key_file, role, subject, ttl),
         Command::Fleet {
             action:
                 FleetCommand::ApiTokenCreate {
@@ -513,11 +554,11 @@ async fn main() -> ExitCode {
                     request_id,
                 },
         } => {
-            let tries = commands::Tries {
+            let tries = fleet_cli::Tries {
                 max_attempts,
                 request_id,
             };
-            commands::fleet_operate(
+            fleet_cli::fleet_operate(
                 api,
                 action,
                 labels,
@@ -530,25 +571,25 @@ async fn main() -> ExitCode {
         }
         Command::Fleet {
             action: FleetCommand::JobRetry { api, id },
-        } => commands::fleet_job_retry(api, id).await,
+        } => fleet_cli::fleet_job_retry(api, id).await,
         Command::Fleet {
             action: FleetCommand::Jobs { api },
-        } => commands::fleet_jobs(api).await,
+        } => fleet_cli::fleet_jobs(api).await,
         Command::Fleet {
             action: FleetCommand::JobResults { api, id },
-        } => commands::fleet_job_results(api, id).await,
+        } => fleet_cli::fleet_job_results(api, id).await,
         Command::Fleet {
             action: FleetCommand::JobWait { api, id, timeout },
-        } => commands::fleet_job_wait(api, id, timeout).await,
+        } => fleet_cli::fleet_job_wait(api, id, timeout).await,
         Command::Fleet {
             action: FleetCommand::JobCancel { api, id },
-        } => commands::fleet_job_cancel(api, id).await,
+        } => fleet_cli::fleet_job_cancel(api, id).await,
         Command::Fleet {
             action: FleetCommand::Audit { api },
-        } => commands::fleet_audit(api).await,
+        } => fleet_cli::fleet_audit(api).await,
         Command::Fleet {
             action: FleetCommand::SoftwareKeygen { out },
-        } => commands::fleet_software_keygen(out),
+        } => fleet_cli::fleet_software_keygen(out),
         Command::Fleet {
             action:
                 FleetCommand::SoftwareRegister {
@@ -560,7 +601,7 @@ async fn main() -> ExitCode {
                     health_deadline,
                 },
         } => {
-            commands::fleet_software_register(api, version, artifact, uri, key, health_deadline)
+            fleet_cli::fleet_software_register(api, version, artifact, uri, key, health_deadline)
                 .await
         }
         Command::Supervise { state_dir, args } => supervise::run(state_dir, args).await,
@@ -590,17 +631,17 @@ async fn main() -> ExitCode {
             capabilities,
         } => commands::preview(groups, fragments, labels, facts, capabilities),
         Command::Usage {
-            action: UsageAction::Report { prometheus, period },
-        } => match usage::report(&prometheus, &period).await {
-            Ok(text) => {
-                print!("{text}");
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("usage report failed: {e}");
-                ExitCode::from(1)
-            }
-        },
+            action:
+                UsageAction::Report {
+                    api,
+                    tenant,
+                    from,
+                    to,
+                    group_by,
+                    filter,
+                    desc,
+                },
+        } => fleet_cli::usage_report(api, tenant, from, to, group_by, filter, desc).await,
         Command::Dlq {
             action: DlqAction::Summary { file },
         } => commands::dlq_summary(file),
@@ -613,6 +654,25 @@ async fn main() -> ExitCode {
                     skip,
                 },
         } => commands::dlq_replay(file, endpoint, batch, skip).await,
+        Command::Top {
+            endpoint,
+            prometheus,
+            interval,
+            watch,
+        } => {
+            let source = match (endpoint, prometheus) {
+                (Some(e), None) => top::Source::Node(e),
+                (None, Some(p)) => top::Source::Prometheus(p),
+                // clap guarantees exactly one of the two.
+                (Some(_), Some(_)) | (None, None) => return ExitCode::from(2),
+            };
+            top::run(
+                source,
+                std::time::Duration::from_secs(interval),
+                watch.map(std::time::Duration::from_secs),
+            )
+            .await
+        }
         Command::SendTest {
             endpoint,
             count,

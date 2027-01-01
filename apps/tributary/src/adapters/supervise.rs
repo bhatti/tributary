@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
+use tributary_kernel::backoff_ceiling;
 use tributary_runtime::{SoftwareStore, EXIT_RESTART};
 
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -55,7 +56,7 @@ fn binary(state_dir: &Path) -> std::io::Result<PathBuf> {
 /// Runs until the node ends supervision or a signal arrives.
 pub async fn run(state_dir: PathBuf, args: Vec<String>) -> ExitCode {
     let software = SoftwareStore::new(&state_dir);
-    let mut backoff = Duration::from_secs(1);
+    let mut crashes = 0u32;
     let Ok(mut term) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
     else {
         eprintln!("supervise: cannot install signal handlers");
@@ -96,16 +97,17 @@ pub async fn run(state_dir: PathBuf, args: Vec<String>) -> ExitCode {
         let code = status.ok().and_then(|s| s.code());
         match decide(code, software.pending()) {
             Next::Stop(c) => return ExitCode::from(c),
-            Next::Restart => backoff = Duration::from_secs(1),
+            Next::Restart => crashes = 0,
             Next::Revert => {
                 eprintln!("supervise: the new version failed before confirming; going back");
                 abandon(&software, "the new version crashed before it confirmed");
-                backoff = Duration::from_secs(1);
+                crashes = 0;
             }
             Next::Backoff => {
+                crashes = crashes.saturating_add(1);
+                let backoff = backoff_ceiling(Duration::from_secs(1), MAX_BACKOFF, crashes);
                 eprintln!("supervise: the node exited ({code:?}); restarting in {backoff:?}");
                 tokio::time::sleep(backoff).await;
-                backoff = (backoff * 2).min(MAX_BACKOFF);
             }
         }
     }

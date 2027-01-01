@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.fleet.prv;
+
+import "buf/validate/validate.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Page Token"
+    version: "1.0"
+    description: "What every List page token holds. Internal: clients treat a token as opaque."
+  }
+};
+
+// PageToken is the content of an opaque `page_token`: where the previous page ended and a
+// fingerprint of the request, so a token only continues the request that made it (a token cannot
+// be replayed with another filter, parent or order, and cannot reach another tenant's data).
+message PageToken {
+  // query_hash is the fingerprint of the method and of every request field except the paging ones.
+  string query_hash = 1 [(buf.validate.field).string.pattern = "^[0-9a-f]{16}$"];
+  // cursor is the position of the last item of the page, encoded by the method that made it.
+  bytes cursor = 2 [(buf.validate.field).bytes.max_len = 512];
+}
+
+// ListCursor is the cursor of a listing over stored resources: the id of the last item examined.
+message ListCursor {
+  // after is the id of the last item examined; the next page starts after it.
+  string after = 1 [(buf.validate.field).string.max_len = 256];
+}

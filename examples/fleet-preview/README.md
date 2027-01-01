@@ -36,3 +36,9 @@ Full walkthrough: [use cases](../../docs/use-cases.md#fleet-config-by-group-and-
 ## Docs
 
 [Fleet files](../../docs/configuration.md#fleet-files-config-fragments-and-groups), [fleet](../../docs/fleet.md#config-fragments), [operations](../../docs/operations.md#composable-fleet-config-dry-run).
+
+## Run it yourself
+
+- The whole example, narrated (each step, request, response and metrics are printed): `bash examples/fleet-preview/test.sh`. Its logs and outputs stay in `target/examples/fleet-preview/`; `QUIET=1` prints one line.
+- For the leader and a worker in separate terminals: `scripts/tributary.sh start-leader`, `scripts/tributary.sh apply-demo`, `scripts/tributary.sh start-worker`, then `scripts/tributary.sh logs` and `scripts/tributary.sh status`. Stop with `scripts/tributary.sh stop all`.
+- All examples: `examples/test_all.sh` (`--list`, `--resume`). See [getting started](../../docs/getting-started.md).

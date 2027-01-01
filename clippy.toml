@@ -1,0 +1,2 @@
+# Cognitive complexity limit used by scripts/complexity-check.sh (make hygiene).
+cognitive-complexity-threshold = 25

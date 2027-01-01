@@ -4,42 +4,122 @@
 //! Theory of operation: the pure rules are `tributary_kernel::decide`. They need this node's
 //! record and a few totals about all other nodes, not the other nodes' records. So the state is a
 //! small header (phase, per-shard tallies, the table of nodes that hold a concurrency slot) and
-//! `SHARDS` shard objects holding the node records, chosen by a hash of the node id. A check-in
-//! reads the header and one shard, decides, and writes at most the header and that shard, each as
-//! a compare-and-swap on a create-only versioned object, so any replica can take over and a lost
-//! race is re-decided.
+//! shard objects holding the node records, chosen by a hash of the node id; the shard count is
+//! sized to the fleet when the rollout starts (`shards_for`) and kept in the header for the
+//! rollout's whole life. A check-in reads the header and one shard and decides; if that changes
+//! nothing it is answered there, unlocked. A change is queued to the group's one writer on this
+//! replica (group commit): whichever caller gets the writer drains everything queued meanwhile,
+//! decides the requests one after another against an in-memory copy of the header and of each
+//! touched shard, then writes each changed shard once and the header once, each a
+//! compare-and-swap on a create-only versioned object, so any replica can take over and a lost
+//! race re-decides the whole batch. A batch is whatever accumulated while the previous write was
+//! in flight: nothing waits to fill it, so a lone check-in pays no extra latency. Deciding in
+//! order against the evolving copy gives the result of the same check-ins made one by one.
 //!
 //! Invariants: the header's slot table is the only place the concurrency limit is checked, and a
-//! grant is written there before the node's record, so a crash between the two can only leak a
-//! slot until the grant would have expired, never exceed the limit. Tallies are written absolute
-//! (a shard's counts replace its entry), so a repeated or repaired write cannot double count; a
-//! shard whose tally the header does not yet show is repaired by the next check-in of any of its
-//! nodes. Records of another config version are stale and read as empty, so a new release starts
-//! clean without deleting anything.
+//! grant (or a new rollout, which settles the shard count) is written there before any record, so
+//! a crash between the writes can only leak a slot until the grant would have expired, never
+//! exceed the limit. Tallies are written absolute (a shard's counts replace its entry), so a
+//! repeated or repaired write cannot double count; a shard whose tally the header does not yet
+//! show is repaired by the next check-in of any of its nodes. Records of another rollout (another
+//! config version, or the same one rolled out earlier: a shard carries the header's revision) are
+//! stale and read as empty, so a new release starts clean without deleting anything. A batch
+//! whose write fails answers every waiter with that error; what was written before the failure
+//! is an ordinary partial write, which the agents' retries repair. The queue is bounded
+//! (`MAX_QUEUED` per group): a check-in that finds it full is shed with a retry hint and counted.
+//! A writer cancelled mid-batch drops its waiters' reply channels; each notices and queues again.
+//!
+//! A commit attempt (read the header and shards, decide, write) has a deadline,
+//! [`COMMIT_DEADLINE`], well under the log's safety age (see `log`): the version a writer creates
+//! is only safe against trimming if it is created soon after the newest version was read, and the
+//! per-call timeouts alone would let several slow calls add up. A batch writes at most
+//! [`WRITE_CONCURRENCY`] objects at a time. A failed commit is counted by reason
+//! (`tributary_rollout_commit_failures_total`); the commit's duration and the number of check-ins
+//! drained for it are exported too.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tributary_kernel::{decide, shard_of, slot_until, NodeView, Totals};
+use futures::StreamExt;
+use tokio::sync::oneshot;
+use tributary_kernel::{decide, shard_of, slot_until, NodeAttributes, NodeView, Totals};
 use tributary_proto::fleet::prv::{
-    NodeRollout, NodeStep, RolloutHeader, RolloutPhase, RolloutShard, RolloutState, ShardCounts,
-    TaskHint,
+    ConfigState, NodeRollout, NodeStep, RolloutHeader, RolloutPhase, RolloutShard, RolloutState,
+    ShardCounts, TaskHint,
 };
 use tributary_proto::fleet::v1::RolloutPolicy;
 
 use crate::catalog::{rollout_key, rollout_shard_key};
 use crate::leader::LeaderError;
+use crate::log::TRIM_SAFETY_AGE;
 use crate::{Store, StoreError};
 
-/// Shards per rollout: at a million nodes a shard holds about four thousand records.
-pub(crate) const SHARDS: u32 = 256;
+/// Fewest shards a rollout uses, however small the fleet.
+const MIN_SHARDS: u32 = 256;
+
+/// Most shards a rollout uses: the header carries a tally per shard, so it bounds the header.
+const MAX_SHARDS: u32 = 8192;
+
+/// Nodes per shard the count aims at. A check-in decodes the header (a tally per shard) and one
+/// shard (a record per node), so the cost is smallest where the two are about equal in size.
+const NODES_PER_SHARD: usize = 500;
+
+/// The shard count for a rollout over `fleet` nodes: a power of two near `NODES_PER_SHARD` nodes
+/// per shard, within `MIN_SHARDS..=MAX_SHARDS`. Chosen once, at the start of the rollout: it
+/// decides which shard holds each node, so it cannot change while the rollout runs.
+pub(crate) fn shards_for(fleet: usize) -> u32 {
+    let wanted = fleet
+        .div_ceil(NODES_PER_SHARD)
+        .clamp(MIN_SHARDS as usize, MAX_SHARDS as usize);
+    // `wanted` is at most `MAX_SHARDS`, a power of two, so rounding up stays in range.
+    wanted.next_power_of_two() as u32
+}
 
 const WRITE_ATTEMPTS: usize = 5;
 
-/// Versions kept of each header and shard. Only the newest is ever read; the rest would make
-/// every read list ever more objects.
-const KEPT: u64 = 4;
+/// How long one commit attempt may take from its first read to its last write. A tenth of the
+/// log's safety age and twice the per-call timeout, so a few slow calls still fit.
+const COMMIT_DEADLINE: Duration = Duration::from_secs(120);
+const _: () = assert!(COMMIT_DEADLINE.as_secs() * 4 <= TRIM_SAFETY_AGE.as_secs());
+
+/// Most objects one batch writes at once: a batch can touch thousands of shards, each write also
+/// trims (a listing and a delete), and the store should not see thousands of requests at a time.
+const WRITE_CONCURRENCY: usize = 32;
+
+const COMMIT_DURATION: &str = "tributary_rollout_commit_duration_seconds";
+const QUEUE_DEPTH: &str = "tributary_rollout_queue_depth";
+const COMMIT_FAILURES: &str = "tributary_rollout_commit_failures_total";
+
+/// Why a batch's commit failed (label values of `tributary_rollout_commit_failures_total`; a shed
+/// check-in is counted separately).
+const FAIL_CONFLICT: &str = "conflict";
+const FAIL_STORE_ERROR: &str = "store_error";
+const FAIL_TIMEOUT: &str = "timeout";
+
+fn failure_reason(e: &StoreError) -> &'static str {
+    match e {
+        StoreError::Conflict { .. } => FAIL_CONFLICT,
+        StoreError::DeadlineExceeded { .. } => FAIL_TIMEOUT,
+        StoreError::Backend { .. } | StoreError::Corrupt { .. } => FAIL_STORE_ERROR,
+    }
+}
+
+/// Check-ins one group may have waiting for the writer on this replica. A full queue sheds the
+/// next one; each waiting entry holds a copy of the node's report, so this bounds memory.
+const MAX_QUEUED: usize = 4096;
+
+/// What a shed check-in is told: the agent tries again after this, spread over the interval by
+/// the agents' own jitter.
+const SHED_RETRY_AFTER: Duration = Duration::from_secs(5);
+
+/// Why a check-in was shed (label values of `tributary_rollout_checkins_shed_total`).
+const SHED_QUEUE_FULL: &str = "queue_full";
+
+/// Newest versions of each header and shard that a trim always keeps. Only the newest is ever
+/// read; older ones go once past the store's safety age, or every read would list ever more
+/// objects.
+const KEPT: usize = 4;
 
 /// What a check-in decided.
 pub(crate) struct Outcome {
@@ -49,10 +129,83 @@ pub(crate) struct Outcome {
     pub(crate) settled: bool,
 }
 
+/// One check-in as the rules read it.
+struct Req<'a> {
+    etag: &'a str,
+    revision: u64,
+    policy: &'a RolloutPolicy,
+    node: NodeView<'a>,
+    now_ms: u64,
+    grant_ttl: Duration,
+    fleet: usize,
+}
+
+/// A check-in that waits for the writer: the same fields, owned.
+struct Owned {
+    etag: String,
+    revision: u64,
+    policy: RolloutPolicy,
+    id: String,
+    attributes: NodeAttributes,
+    state: ConfigState,
+    desired_sha256: String,
+    now_ms: u64,
+    grant_ttl: Duration,
+    fleet: usize,
+}
+
+impl Owned {
+    fn of(r: &Req<'_>) -> Self {
+        Self {
+            etag: r.etag.to_owned(),
+            revision: r.revision,
+            policy: r.policy.clone(),
+            id: r.node.id.to_owned(),
+            attributes: r.node.attributes.clone(),
+            state: r.node.state.clone(),
+            desired_sha256: r.node.desired_sha256.to_owned(),
+            now_ms: r.now_ms,
+            grant_ttl: r.grant_ttl,
+            fleet: r.fleet,
+        }
+    }
+
+    fn req(&self) -> Req<'_> {
+        Req {
+            etag: &self.etag,
+            revision: self.revision,
+            policy: &self.policy,
+            node: NodeView {
+                id: &self.id,
+                attributes: &self.attributes,
+                state: &self.state,
+                desired_sha256: &self.desired_sha256,
+            },
+            now_ms: self.now_ms,
+            grant_ttl: self.grant_ttl,
+            fleet: self.fleet,
+        }
+    }
+}
+
+/// A queued check-in and where its answer goes.
+struct Queued {
+    request: Owned,
+    reply: oneshot::Sender<Result<Outcome, LeaderError>>,
+}
+
+/// One group's writer on this replica: the lock only one batch at a time holds, and the check-ins
+/// waiting for it.
+#[derive(Default)]
+struct Group {
+    writer: tokio::sync::Mutex<()>,
+    queue: Mutex<VecDeque<Queued>>,
+}
+
 /// The rollout state of every group, in the control store.
 pub(crate) struct Rollouts {
     store: Store,
-    writers: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    groups: Mutex<HashMap<String, Arc<Group>>>,
 }
 
 fn totals_of(c: &ShardCounts) -> Totals {
@@ -96,15 +249,27 @@ fn adjust(
     }
 }
 
-/// A header for a release that has just begun.
-fn new_header(group: &str, etag: &str, policy: &RolloutPolicy, now_ms: u64) -> RolloutHeader {
+/// A header for a release that has just begun. Its shard count is the one for `fleet` nodes, or
+/// the group's previous rollout's (`previous`, read by the same check-in) if that was larger: a
+/// replica that has seen few nodes (it just started or took over) must not size a fleet-wide
+/// rollout as if the fleet were small.
+fn new_header(
+    group: &str,
+    etag: &str,
+    revision: u64,
+    policy: &RolloutPolicy,
+    now_ms: u64,
+    fleet: usize,
+    previous: Option<&RolloutHeader>,
+) -> RolloutHeader {
     let state = tributary_kernel::start_rollout(group, etag, policy, now_ms);
     RolloutHeader {
         release: state.release,
         version: state.version,
         phase: state.phase,
         phase_started: state.phase_started,
-        shards: SHARDS,
+        shards: shards_for(fleet).max(previous.map_or(0, |h| h.shards)),
+        revision,
         ..Default::default()
     }
 }
@@ -117,20 +282,239 @@ fn is_new_grant(before: Option<&NodeRollout>, after: Option<&NodeRollout>) -> bo
     granted(after).is_some() && granted(before) != granted(after)
 }
 
+fn empty_shard(etag: &str, revision: u64) -> RolloutShard {
+    RolloutShard {
+        version: etag.to_owned(),
+        revision,
+        ..Default::default()
+    }
+}
+
+/// Whether `shard` holds records of the rollout `header` describes. The etag is a digest, so the
+/// same config rolled out twice (with another rollout between) has the same one both times; the
+/// header's revision is what tells the runs apart.
+fn is_current(shard: &RolloutShard, header: &RolloutHeader) -> bool {
+    shard.version == header.version && shard.revision == header.revision
+}
+
+/// A shard as read, with the store version it was read at.
+struct Slot {
+    version: u64,
+    shard: RolloutShard,
+    changed: bool,
+}
+
+/// A group's stored rollout state as check-ins see it while they are decided one after another:
+/// the header and the shards they touched, changed in memory, and what must be written back.
+struct Working {
+    /// Store version the header was read at (0: none stored).
+    header_version: u64,
+    header: Option<RolloutHeader>,
+    header_changed: bool,
+    /// The header must be written before any shard: a grant or a new rollout is in this batch.
+    header_first: bool,
+    /// Ordered by shard number, so writes happen in one order.
+    shards: BTreeMap<u32, Slot>,
+}
+
+impl Working {
+    async fn load(store: &Store, hkey: &str) -> Result<Self, StoreError> {
+        let (header_version, header) = match store.latest::<RolloutHeader>(hkey).await? {
+            Some((v, h)) => (v, Some(h)),
+            None => (0, None),
+        };
+        Ok(Self {
+            header_version,
+            header,
+            header_changed: false,
+            header_first: false,
+            shards: BTreeMap::new(),
+        })
+    }
+
+    fn is_changed(&self) -> bool {
+        self.header_changed || self.shards.values().any(|s| s.changed)
+    }
+
+    /// Decides one check-in against the state as the check-ins before it left it, and applies
+    /// the change to the copy.
+    async fn apply(
+        &mut self,
+        store: &Store,
+        group: &str,
+        r: &Req<'_>,
+    ) -> Result<Outcome, StoreError> {
+        let current = match self.header.take() {
+            Some(h) if h.version == r.etag => h,
+            Some(h) if h.revision >= r.revision => {
+                self.header = Some(h);
+                return Ok(Outcome {
+                    hint: None,
+                    settled: false,
+                });
+            }
+            previous => {
+                // A new rollout: records read so far belong to an older one, which reads as empty.
+                for slot in self.shards.values_mut() {
+                    slot.shard = empty_shard(r.etag, r.revision);
+                    slot.changed = false;
+                }
+                self.header_changed = true;
+                self.header_first = true;
+                new_header(
+                    group,
+                    r.etag,
+                    r.revision,
+                    r.policy,
+                    r.now_ms,
+                    r.fleet,
+                    previous.as_ref(),
+                )
+            }
+        };
+        let header = self.header.insert(current);
+        let id = r.node.id;
+        let shard_no = shard_of(id, header.shards);
+        let slot = match self.shards.entry(shard_no) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                let (version, shard) = match store
+                    .latest::<RolloutShard>(&rollout_shard_key(group, shard_no))
+                    .await?
+                {
+                    Some((v, s)) if is_current(&s, header) => (v, s),
+                    Some((v, _)) => (v, empty_shard(r.etag, header.revision)),
+                    None => (0, empty_shard(r.etag, header.revision)),
+                };
+                e.insert(Slot {
+                    version,
+                    shard,
+                    changed: false,
+                })
+            }
+        };
+        let before = slot.shard.nodes.get(id).cloned();
+        let own_counts = slot.shard.counts.unwrap_or_default();
+
+        // Totals of the other nodes: other shards from the header, this shard from itself.
+        let mut others = Totals::default();
+        for (k, c) in &header.counts {
+            if *k != shard_no {
+                let c = totals_of(c);
+                others.known += c.known;
+                others.applied += c.applied;
+                others.failed += c.failed;
+                others.canary_known += c.canary_known;
+                others.canary_applied += c.canary_applied;
+            }
+        }
+        let rest = totals_of(&adjust(&own_counts, before.as_ref(), None));
+        others.known += rest.known;
+        others.applied += rest.applied;
+        others.failed += rest.failed;
+        others.canary_known += rest.canary_known;
+        others.canary_applied += rest.canary_applied;
+        others.busy = header
+            .slots
+            .iter()
+            .filter(|(holder, until)| holder.as_str() != id && **until > r.now_ms)
+            .count() as u64;
+
+        let mut phase = RolloutState {
+            release: header.release.clone(),
+            version: header.version.clone(),
+            phase: header.phase,
+            phase_started: header.phase_started,
+            ..Default::default()
+        };
+        let mut entry = before.clone();
+        let hint = decide(
+            &mut phase,
+            &mut entry,
+            &others,
+            r.policy,
+            &r.node,
+            r.now_ms,
+            r.grant_ttl,
+            || ulid::Ulid::new().to_string(),
+        );
+
+        let mut changed = false;
+        if (phase.phase, phase.phase_started) != (header.phase, header.phase_started) {
+            header.phase = phase.phase;
+            header.phase_started = phase.phase_started;
+            changed = true;
+        }
+        // Expired holders go; this node's own entry is set to what it now holds, if anything.
+        let held = header.slots.len();
+        header
+            .slots
+            .retain(|holder, until| holder == id || *until > r.now_ms);
+        changed |= header.slots.len() != held;
+        let own = entry
+            .as_ref()
+            .and_then(|e| slot_until(e, r.policy))
+            .filter(|until| *until > r.now_ms);
+        if header.slots.get(id).copied() != own {
+            match own {
+                Some(until) => header.slots.insert(id.to_owned(), until),
+                None => header.slots.remove(id),
+            };
+            changed = true;
+        }
+        let new_counts = adjust(&own_counts, before.as_ref(), entry.as_ref());
+        if header.counts.get(&shard_no) != Some(&new_counts) {
+            header.counts.insert(shard_no, new_counts);
+            changed = true;
+        }
+        self.header_changed |= changed;
+
+        if entry != before {
+            slot.changed = true;
+        }
+        if let Some(e) = &entry {
+            slot.shard.nodes.insert(id.to_owned(), e.clone());
+        }
+        if slot.shard.counts != Some(new_counts) {
+            slot.shard.counts = Some(new_counts);
+            slot.changed = true;
+        }
+        self.header_first |= is_new_grant(before.as_ref(), entry.as_ref());
+        let settled = entry
+            .as_ref()
+            .is_some_and(|e| e.status == NodeStep::NodeStepApplied as i32)
+            && phase.phase == RolloutPhase::RolloutPhaseComplete as i32;
+        Ok(Outcome { hint, settled })
+    }
+}
+
 impl Rollouts {
     pub(crate) fn new(store: Store) -> Self {
+        // A rate over the first interval is exact only if the counters exist from the start.
+        for name in [
+            "tributary_rollout_commits_total",
+            "tributary_rollout_commit_checkins_total",
+        ] {
+            metrics::counter!(name).increment(0);
+        }
+        metrics::counter!("tributary_rollout_checkins_shed_total", "reason" => SHED_QUEUE_FULL)
+            .increment(0);
+        for reason in [FAIL_CONFLICT, FAIL_STORE_ERROR, FAIL_TIMEOUT] {
+            metrics::counter!(COMMIT_FAILURES, "reason" => reason).increment(0);
+        }
+        metrics::gauge!(QUEUE_DEPTH).set(0.0);
         Self {
             store,
-            writers: Mutex::new(HashMap::new()),
+            groups: Mutex::new(HashMap::new()),
         }
     }
 
-    fn writer(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut writers = self
-            .writers
+    fn group(&self, key: &str) -> Arc<Group> {
+        let mut groups = self
+            .groups
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        writers.entry(key.to_owned()).or_default().clone()
+        groups.entry(key.to_owned()).or_default().clone()
     }
 
     /// The header of a group's rollout, if one has started.
@@ -159,7 +543,7 @@ impl Rollouts {
             .store
             .latest::<RolloutShard>(&rollout_shard_key(group, shard))
             .await?
-            .filter(|(_, s)| s.version == etag)
+            .filter(|(_, s)| is_current(s, &header))
         else {
             return Ok(None);
         };
@@ -175,458 +559,247 @@ impl Rollouts {
         )
     }
 
-    /// One node's check-in: decides and, when the state changed, writes it.
+    /// One node's check-in: decides and, when the state changed, writes it (with whatever other
+    /// check-ins of the group are waiting). `revision` is the version of the group's log the
+    /// caller's catalog snapshot holds; a check-in from an older one than the stored rollout's
+    /// changes nothing (a rollout never moves backwards). `fleet` is how many nodes the replica
+    /// knows; with the previous rollout's count it sizes the shards only when this check-in
+    /// starts the rollout.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn check_in(
         &self,
         group: &str,
         etag: &str,
+        revision: u64,
         policy: &RolloutPolicy,
         node: &NodeView<'_>,
         now_ms: u64,
         grant_ttl: Duration,
+        fleet: usize,
     ) -> Result<Outcome, LeaderError> {
         let hkey = rollout_key(group);
-        // Deciding is read-only and runs unlocked; a change is made under this replica's one
-        // writer for the group (the decision is redone after taking it).
-        let writer = self.writer(&hkey);
-        let mut one_writer = None;
+        let req = Req {
+            etag,
+            revision,
+            policy,
+            node: node.clone(),
+            now_ms,
+            grant_ttl,
+            fleet,
+        };
+        // Deciding is read-only and runs unlocked; only a change goes to the writer.
+        let mut view = Working::load(&self.store, &hkey).await?;
+        let outcome = view.apply(&self.store, group, &req).await?;
+        if !view.is_changed() {
+            return Ok(outcome);
+        }
+        let writer = self.group(&hkey);
         for _ in 0..WRITE_ATTEMPTS {
-            let (hver, header, fresh) = match self.store.latest::<RolloutHeader>(&hkey).await? {
-                Some((v, h)) if h.version == etag => (v, h, false),
-                Some((v, _)) => (v, new_header(group, etag, policy, now_ms), true),
-                None => (0, new_header(group, etag, policy, now_ms), true),
-            };
-            let shard_no = shard_of(node.id, header.shards);
-            let skey = rollout_shard_key(group, shard_no);
-            let (sver, shard) = match self.store.latest::<RolloutShard>(&skey).await? {
-                Some((v, s)) if s.version == etag => (v, s),
-                Some((v, _)) => (
-                    v,
-                    RolloutShard {
-                        version: etag.to_owned(),
-                        ..Default::default()
-                    },
-                ),
-                None => (
-                    0,
-                    RolloutShard {
-                        version: etag.to_owned(),
-                        ..Default::default()
-                    },
-                ),
-            };
-            let before = shard.nodes.get(node.id).cloned();
-            let own_counts = shard.counts.unwrap_or_default();
-
-            // Totals of the other nodes: other shards from the header, this shard from itself.
-            let mut others = Totals::default();
-            for (k, c) in &header.counts {
-                if *k != shard_no {
-                    let c = totals_of(c);
-                    others.known += c.known;
-                    others.applied += c.applied;
-                    others.failed += c.failed;
-                    others.canary_known += c.canary_known;
-                    others.canary_applied += c.canary_applied;
+            let (reply, mut answer) = oneshot::channel();
+            {
+                let mut queue = writer
+                    .queue
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if queue.len() >= MAX_QUEUED {
+                    metrics::counter!("tributary_rollout_checkins_shed_total", "reason" => SHED_QUEUE_FULL)
+                        .increment(1);
+                    return Err(LeaderError::Throttled {
+                        retry_after: SHED_RETRY_AFTER,
+                    });
                 }
+                queue.push_back(Queued {
+                    request: Owned::of(&req),
+                    reply,
+                });
             }
-            let rest = adjust(&own_counts, before.as_ref(), None);
-            let rest = totals_of(&rest);
-            others.known += rest.known;
-            others.applied += rest.applied;
-            others.failed += rest.failed;
-            others.canary_known += rest.canary_known;
-            others.canary_applied += rest.canary_applied;
-            others.busy = header
-                .slots
-                .iter()
-                .filter(|(id, until)| id.as_str() != node.id && **until > now_ms)
-                .count() as u64;
-
-            let mut phase = RolloutState {
-                release: header.release.clone(),
-                version: header.version.clone(),
-                phase: header.phase,
-                phase_started: header.phase_started,
-                ..Default::default()
-            };
-            let mut entry = before.clone();
-            let hint = decide(
-                &mut phase,
-                &mut entry,
-                &others,
-                policy,
-                node,
-                now_ms,
-                grant_ttl,
-                || ulid::Ulid::new().to_string(),
-            );
-
-            let mut new_header = header.clone();
-            new_header.phase = phase.phase;
-            new_header.phase_started = phase.phase_started;
-            new_header
-                .slots
-                .retain(|id, until| id != node.id && *until > now_ms);
-            if let Some(until) = entry.as_ref().and_then(|e| slot_until(e, policy)) {
-                if until > now_ms {
-                    new_header.slots.insert(node.id.to_owned(), until);
+            // Either another caller's batch answers this one, or this caller gets the writer and
+            // writes the batch it is in.
+            let answered = tokio::select! {
+                answered = &mut answer => answered.ok(),
+                held = writer.writer.lock() => {
+                    match answer.try_recv() {
+                        Ok(a) => Some(a),
+                        Err(oneshot::error::TryRecvError::Closed) => None,
+                        Err(oneshot::error::TryRecvError::Empty) => {
+                            self.write_queued(group, &hkey, &writer).await;
+                            drop(held);
+                            answer.try_recv().ok()
+                        }
+                    }
                 }
-            }
-            let new_counts = adjust(&own_counts, before.as_ref(), entry.as_ref());
-            new_header.counts.insert(shard_no, new_counts);
-            let mut new_shard = shard.clone();
-            if let Some(e) = &entry {
-                new_shard.nodes.insert(node.id.to_owned(), e.clone());
-            }
-            new_shard.counts = Some(new_counts);
-
-            let shard_changed = entry != before || new_shard.counts != shard.counts;
-            let header_changed = fresh || new_header != header;
-            let settled = entry
-                .as_ref()
-                .is_some_and(|e| e.status == NodeStep::NodeStepApplied as i32)
-                && phase.phase == RolloutPhase::RolloutPhaseComplete as i32;
-            if !shard_changed && !header_changed {
-                return Ok(Outcome { hint, settled });
-            }
-            if one_writer.is_none() {
-                one_writer = Some(writer.lock().await);
-                continue;
-            }
-            // A grant takes its slot in the header first; everything else records the node first.
-            let grant_first = is_new_grant(before.as_ref(), entry.as_ref());
-            let wrote = if grant_first {
-                self.put_header(&hkey, hver, header_changed, &new_header)
-                    .await
-                    .and(self.put_shard(&skey, sver, shard_changed, &new_shard).await)
-            } else {
-                self.put_shard(&skey, sver, shard_changed, &new_shard)
-                    .await
-                    .and(
-                        self.put_header(&hkey, hver, header_changed, &new_header)
-                            .await,
-                    )
             };
-            match wrote {
-                Ok(()) => return Ok(Outcome { hint, settled }),
-                Err(StoreError::Conflict { .. }) => continue,
-                Err(e) => return Err(e.into()),
+            // No answer: the writer that took this check-in was cancelled; queue it again.
+            if let Some(answered) = answered {
+                return answered;
             }
         }
         Err(LeaderError::Contended(hkey))
     }
 
-    async fn put_header(
-        &self,
-        key: &str,
-        version: u64,
-        changed: bool,
-        h: &RolloutHeader,
-    ) -> Result<(), StoreError> {
-        if changed {
-            let next = self.store.append(key, version, h).await?;
-            self.trim(key, next).await;
+    /// Writes everything queued for the group as one batch and answers each waiter. Called with
+    /// the group's writer held.
+    async fn write_queued(&self, group: &str, hkey: &str, writer: &Group) {
+        let batch: Vec<Queued> = writer
+            .queue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .drain(..)
+            .collect();
+        if batch.is_empty() {
+            return;
         }
-        Ok(())
+        let (requests, replies): (Vec<Owned>, Vec<_>) =
+            batch.into_iter().map(|q| (q.request, q.reply)).unzip();
+        metrics::gauge!(QUEUE_DEPTH).set(requests.len() as f64);
+        let started = tokio::time::Instant::now();
+        metrics::counter!("tributary_rollout_commits_total").increment(1);
+        metrics::counter!("tributary_rollout_commit_checkins_total")
+            .increment(requests.len() as u64);
+        // A waiter that gave up has dropped its receiver; there is nobody to tell.
+        let committed = self.commit(group, &requests).await;
+        metrics::histogram!(COMMIT_DURATION).record(started.elapsed().as_secs_f64());
+        if let Err(e) = &committed {
+            metrics::counter!(COMMIT_FAILURES, "reason" => failure_reason(e)).increment(1);
+        }
+        match committed {
+            Ok(outcomes) => {
+                for (reply, outcome) in replies.into_iter().zip(outcomes) {
+                    reply.send(Ok(outcome)).ok();
+                }
+            }
+            Err(StoreError::Conflict { .. }) => {
+                for reply in replies {
+                    reply
+                        .send(Err(LeaderError::Contended(hkey.to_owned())))
+                        .ok();
+                }
+            }
+            Err(e) => {
+                let shared = Arc::new(e);
+                for reply in replies {
+                    reply
+                        .send(Err(LeaderError::SharedStore(shared.clone())))
+                        .ok();
+                }
+            }
+        }
     }
 
-    async fn put_shard(
+    /// Decides `requests` in order against the stored state and writes the result: every changed
+    /// shard once and the header once. A lost race re-reads and decides them all again.
+    async fn commit(&self, group: &str, requests: &[Owned]) -> Result<Vec<Outcome>, StoreError> {
+        let hkey = rollout_key(group);
+        let mut lost = None;
+        for _ in 0..WRITE_ATTEMPTS {
+            let attempt = self.attempt(group, &hkey, requests);
+            match tokio::time::timeout(COMMIT_DEADLINE, attempt).await {
+                Ok(Ok(outcomes)) => return Ok(outcomes),
+                Ok(Err(e @ StoreError::Conflict { .. })) => lost = Some(e),
+                Ok(Err(e)) => return Err(e),
+                Err(_) => return Err(StoreError::DeadlineExceeded { key: hkey }),
+            }
+        }
+        Err(lost.unwrap_or_else(|| StoreError::Conflict {
+            key: hkey,
+            version: 0,
+        }))
+    }
+
+    /// One read, decide and write of a batch.
+    async fn attempt(
+        &self,
+        group: &str,
+        hkey: &str,
+        requests: &[Owned],
+    ) -> Result<Vec<Outcome>, StoreError> {
+        let mut view = Working::load(&self.store, hkey).await?;
+        let mut outcomes = Vec::with_capacity(requests.len());
+        for request in requests {
+            outcomes.push(view.apply(&self.store, group, &request.req()).await?);
+        }
+        self.write(group, hkey, view).await?;
+        Ok(outcomes)
+    }
+
+    /// The changed header and shards of `view`. When the header goes first, the shards are written
+    /// only if it succeeded; otherwise the header is written only if every shard was.
+    async fn write(&self, group: &str, hkey: &str, view: Working) -> Result<(), StoreError> {
+        let header = view
+            .header
+            .as_ref()
+            .filter(|_| view.header_changed)
+            .map(|h| self.put(hkey, view.header_version, h));
+        // Every write runs even if one fails, so what is left is an ordinary partial write.
+        let puts: Vec<_> = view
+            .shards
+            .iter()
+            .filter(|(_, s)| s.changed)
+            .map(|(k, s)| self.put_shard(group, *k, s))
+            .collect();
+        let shards = async {
+            first_error(
+                futures::stream::iter(puts)
+                    .buffer_unordered(WRITE_CONCURRENCY)
+                    .collect()
+                    .await,
+            )
+        };
+        if view.header_first {
+            if let Some(header) = header {
+                header.await?;
+            }
+            shards.await
+        } else {
+            shards.await?;
+            match header {
+                Some(header) => header.await,
+                None => Ok(()),
+            }
+        }
+    }
+
+    async fn put_shard(&self, group: &str, shard_no: u32, slot: &Slot) -> Result<(), StoreError> {
+        self.put(
+            &rollout_shard_key(group, shard_no),
+            slot.version,
+            &slot.shard,
+        )
+        .await
+    }
+
+    async fn put<M: prost::Message + Default>(
         &self,
         key: &str,
         version: u64,
-        changed: bool,
-        s: &RolloutShard,
+        m: &M,
     ) -> Result<(), StoreError> {
-        if changed {
-            let next = self.store.append(key, version, s).await?;
-            self.trim(key, next).await;
-        }
+        self.store.append(key, version, m).await?;
+        self.trim(key).await;
         Ok(())
     }
 
     /// Drops old versions; a failure only leaves them for the next write to remove.
-    async fn trim(&self, key: &str, newest: u64) {
-        if let Err(e) = self
-            .store
-            .trim_before(key, newest.saturating_sub(KEPT))
-            .await
-        {
+    async fn trim(&self, key: &str) {
+        if let Err(e) = self.store.trim(key, KEPT).await {
             tracing::warn!(key, error = %e, "could not trim old rollout versions");
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use object_store::memory::InMemory;
-    use proptest::prelude::{any, prop_assert_eq, prop_oneof, Just};
-    use proptest::{collection::vec, proptest};
-    use tributary_kernel::{check_in, start_rollout, NodeAttributes};
-    use tributary_proto::fleet::prv::{ApplyResult, ApplyStatus, ConfigState};
-    use tributary_proto::fleet::v1::{rollout_policy::Strategy, Canary, HealthGate, Rolling};
-
-    use super::*;
-
-    const TTL: Duration = Duration::from_secs(30);
-    const T0: u64 = 1_000_000;
-
-    fn policy(canary: bool, max_concurrent: u32) -> RolloutPolicy {
-        let then = Rolling {
-            max_unavailable_percent: 100,
-            max_concurrent,
-            pause_between_batches: None,
-        };
-        RolloutPolicy {
-            strategy: Some(if canary {
-                Strategy::Canary(Canary {
-                    cohort_selector: None,
-                    percent: 40,
-                    bake_time: Some(prost_types::Duration {
-                        seconds: 5,
-                        nanos: 0,
-                    }),
-                    then: Some(then),
-                })
-            } else {
-                Strategy::Rolling(then)
-            }),
-            health_gate: Some(HealthGate {
-                max_failed_percent: 50,
-                min_healthy_time: Some(prost_types::Duration {
-                    seconds: 2,
-                    nanos: 0,
-                }),
-            }),
-            ..Default::default()
+/// The first failure of a set of writes that all ran: a lost race (retried by the caller) only if
+/// nothing worse happened.
+fn first_error(results: Vec<Result<(), StoreError>>) -> Result<(), StoreError> {
+    let mut lost = None;
+    for r in results {
+        match r {
+            Ok(()) => {}
+            Err(e @ StoreError::Conflict { .. }) => lost = Some(e),
+            Err(e) => return Err(e),
         }
     }
-
-    fn report(running: &str, failed: bool) -> ConfigState {
-        ConfigState {
-            running_sha256: running.into(),
-            last_apply: failed.then(|| ApplyResult {
-                version: "v2".into(),
-                status: ApplyStatus::ApplyStatusRolledBack as i32,
-                detail: "bad".into(),
-                time: None,
-            }),
-            ..Default::default()
-        }
-    }
-
-    /// One check-in: (node index, already on v2, last apply failed, milliseconds that passed).
-    fn steps() -> impl proptest::strategy::Strategy<Value = Vec<(usize, bool, bool, u64)>> {
-        vec(
-            (
-                0usize..12,
-                any::<bool>(),
-                prop_oneof![Just(false), Just(false), Just(true)],
-                0u64..20_000,
-            ),
-            1..60,
-        )
-    }
-
-    proptest! {
-        // Oracle: the single-object scheduler, which the sharded layout must agree with on every
-        // grant and on the phase after every check-in.
-        #[test]
-        fn sharded_state_decides_exactly_as_one_object_does(
-            steps in steps(), canary in any::<bool>(), max_concurrent in 1u32..4,
-        ) {
-            let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
-            rt.block_on(async {
-                let pol = policy(canary, max_concurrent);
-                let rollouts = Rollouts::new(Store::new(Arc::new(InMemory::new()), "tenants/t"));
-                let mut single = start_rollout("edge", "etag", &pol, T0);
-                let attrs = NodeAttributes::default();
-                let mut now = T0;
-                for (n, on_v2, failed, dt) in steps {
-                    now += dt;
-                    let id = format!("node-{n}");
-                    let state = report(if on_v2 { "v2" } else { "v1" }, failed && !on_v2);
-                    let view = NodeView { id: &id, attributes: &attrs, state: &state, desired_sha256: "v2" };
-                    let want = check_in(&mut single, &pol, &view, now, TTL, || "G".into());
-                    let got = rollouts
-                        .check_in("tenants/t/groups/edge", "etag", &pol, &view, now, TTL)
-                        .await
-                        .unwrap();
-                    prop_assert_eq!(got.hint.is_some(), want.is_some(), "grant for {} at {}", id, now);
-                    let header = rollouts.header("tenants/t/groups/edge").await.unwrap().unwrap();
-                    prop_assert_eq!(header.phase, single.phase, "phase after {} at {}", id, now);
-                }
-                Ok(())
-            })?;
-        }
-    }
-
-    fn view<'a>(id: &'a str, attrs: &'a NodeAttributes, state: &'a ConfigState) -> NodeView<'a> {
-        NodeView {
-            id,
-            attributes: attrs,
-            state,
-            desired_sha256: "v2",
-        }
-    }
-
-    #[tokio::test]
-    async fn the_header_stays_small_and_a_check_in_writes_only_its_own_shard() {
-        let store = Store::new(Arc::new(InMemory::new()), "tenants/t");
-        let rollouts = Rollouts::new(store.clone());
-        let pol = policy(false, 1000);
-        let attrs = NodeAttributes::default();
-        let state = report("v1", false);
-        for n in 0..300 {
-            let id = format!("node-{n}");
-            rollouts
-                .check_in(
-                    "tenants/t/groups/edge",
-                    "etag",
-                    &pol,
-                    &view(&id, &attrs, &state),
-                    T0,
-                    TTL,
-                )
-                .await
-                .unwrap();
-        }
-        let header = rollouts
-            .header("tenants/t/groups/edge")
-            .await
-            .unwrap()
-            .unwrap();
-        // 300 nodes over the shards: every record is in a shard, none in the header.
-        let known: u64 = header.counts.values().map(|c| c.known).sum();
-        assert_eq!(known, 300);
-        // The header does not grow with the fleet: tallies are per shard and slots per holder.
-        use prost::Message as _;
-        assert!(
-            header.encoded_len() < 16_000,
-            "{} bytes",
-            header.encoded_len()
-        );
-        let mut in_shards = 0;
-        for k in 0..SHARDS {
-            if let Some((_, s)) = store
-                .latest::<RolloutShard>(&rollout_shard_key("tenants/t/groups/edge", k))
-                .await
-                .unwrap()
-            {
-                in_shards += s.nodes.len();
-                assert_eq!(
-                    s.counts.unwrap().known,
-                    s.nodes.len() as u64,
-                    "tally agrees with records"
-                );
-            }
-        }
-        assert_eq!(in_shards, 300);
-    }
-
-    #[tokio::test]
-    async fn a_slot_taken_by_a_grant_whose_record_was_never_written_frees_when_the_grant_would_expire(
-    ) {
-        // The crash window: the header holds node a's slot but its record was never written.
-        let store = Store::new(Arc::new(InMemory::new()), "tenants/t");
-        let rollouts = Rollouts::new(store.clone());
-        let pol = policy(false, 1);
-        let attrs = NodeAttributes::default();
-        let state = report("v1", false);
-        let group = "tenants/t/groups/edge";
-        // Start the release with node c, which is granted nothing yet is known (limit 1, c takes it).
-        let c = rollouts
-            .check_in(
-                group,
-                "etag",
-                &pol,
-                &view("node-c", &attrs, &state),
-                T0,
-                TTL,
-            )
-            .await
-            .unwrap();
-        assert!(c.hint.is_some());
-        // Replace c's slot by a phantom holder, as a crash after the header write would leave.
-        let (v, mut header) = store
-            .latest::<RolloutHeader>(&rollout_key(group))
-            .await
-            .unwrap()
-            .unwrap();
-        header.slots.clear();
-        header.slots.insert("phantom".into(), T0 + 30_000);
-        store.append(&rollout_key(group), v, &header).await.unwrap();
-        let held = rollouts
-            .check_in(
-                group,
-                "etag",
-                &pol,
-                &view("node-d", &attrs, &state),
-                T0 + 1,
-                TTL,
-            )
-            .await
-            .unwrap();
-        assert!(held.hint.is_none(), "the phantom still holds the only slot");
-        let freed = rollouts
-            .check_in(
-                group,
-                "etag",
-                &pol,
-                &view("node-d", &attrs, &state),
-                T0 + 30_000,
-                TTL,
-            )
-            .await
-            .unwrap();
-        assert!(
-            freed.hint.is_some(),
-            "the slot frees when the grant would have expired"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_tally_the_header_does_not_show_is_repaired_by_the_next_check_in_of_that_shard() {
-        let store = Store::new(Arc::new(InMemory::new()), "tenants/t");
-        let rollouts = Rollouts::new(store.clone());
-        let pol = policy(false, 1000);
-        let attrs = NodeAttributes::default();
-        let state = report("v1", false);
-        let group = "tenants/t/groups/edge";
-        rollouts
-            .check_in(
-                group,
-                "etag",
-                &pol,
-                &view("node-a", &attrs, &state),
-                T0,
-                TTL,
-            )
-            .await
-            .unwrap();
-        // The crash window the other way: the shard says 1 known but the header lost its tally.
-        let (v, mut header) = store
-            .latest::<RolloutHeader>(&rollout_key(group))
-            .await
-            .unwrap()
-            .unwrap();
-        header.counts.clear();
-        store.append(&rollout_key(group), v, &header).await.unwrap();
-        rollouts
-            .check_in(
-                group,
-                "etag",
-                &pol,
-                &view("node-a", &attrs, &state),
-                T0 + 1,
-                TTL,
-            )
-            .await
-            .unwrap();
-        let header = rollouts.header(group).await.unwrap().unwrap();
-        assert_eq!(header.counts.values().map(|c| c.known).sum::<u64>(), 1);
-    }
+    lost.map_or(Ok(()), Err)
 }
+
+#[cfg(test)]
+mod tests;

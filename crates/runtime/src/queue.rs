@@ -11,11 +11,11 @@ use crate::adapters::sinks::{Sink, SinkError};
 use crate::flight::{Flights, InFlight};
 use crate::group_write::GroupWriter;
 use crate::supervision::Lifecycle;
-use crate::telemetry::sink_queued_events;
 use crate::telemetry::{
     bytes_out, circuit_rejected, events_dead_lettered, events_dropped, events_in, events_out,
     events_recovered, sink_circuit_open, sink_retry, sink_write_seconds,
 };
+use crate::telemetry::{sink_queue_age, sink_queued_events};
 use plexspaces_channel::outbox::{ConcurrencyLimiter, DeliveryError, MessageDelivery, OutboxRelay};
 use plexspaces_channel::{Channel, ChannelScope, InMemoryChannel, SqlChannel};
 use plexspaces_common::circuit_breaker::CircuitBreaker;
@@ -74,7 +74,11 @@ impl Settle {
     fn leave_queue(&self, events: u64) {
         self.queued.leave(events);
         self.depth.leave(events);
-        sink_queued_events(&self.stage, self.depth.current());
+        let depth = self.depth.current();
+        sink_queued_events(&self.stage, depth);
+        if depth == 0 {
+            sink_queue_age(&self.stage, 0.0);
+        }
     }
 
     /// `batches` is how many accepted batches the finished message merged.
@@ -185,6 +189,9 @@ impl MessageDelivery for Delivery {
             }
         };
         let n = batch.events.len() as u64;
+        if let Some(age) = queue_age_seconds(msg, unix_ms()) {
+            sink_queue_age(&self.stage, age);
+        }
         let recovered = msg.headers.get("epoch").is_none_or(|e| *e != self.epoch);
         let first_sight = recovered
             && self
@@ -304,6 +311,20 @@ impl Drop for ProbeSlot<'_> {
             self.breaker.release_probe(self.epoch);
         }
     }
+}
+
+/// Milliseconds since the Unix epoch; a clock before it reads as 0.
+fn unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Seconds a queued message has waited, from its `enqueued_ms` header; `None` for an entry
+/// written without one.
+fn queue_age_seconds(msg: &Message, now_ms: u64) -> Option<f64> {
+    let enqueued: u64 = msg.headers.get("enqueued_ms")?.parse().ok()?;
+    Some(now_ms.saturating_sub(enqueued) as f64 / 1000.0)
 }
 
 /// The source a queued message came from; empty for an entry written without one.
@@ -666,6 +687,7 @@ impl SinkQueue {
                 ("batches".to_owned(), batches.to_string()),
                 ("source".to_owned(), group.batch.source.clone()),
                 ("epoch".to_owned(), self.epoch.clone()),
+                ("enqueued_ms".to_owned(), unix_ms().to_string()),
             ]),
             ..Default::default()
         };
@@ -730,5 +752,37 @@ impl SinkQueue {
                 task.abort();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(headers: &[(&str, &str)]) -> Message {
+        Message {
+            headers: headers
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_queued_message_ages_from_the_time_it_was_enqueued() {
+        let m = message(&[("enqueued_ms", "10000")]);
+        assert_eq!(queue_age_seconds(&m, 12_500), Some(2.5));
+        // A clock that stepped back never gives a negative age.
+        assert_eq!(queue_age_seconds(&m, 9_000), Some(0.0));
+    }
+
+    #[test]
+    fn an_entry_without_a_usable_timestamp_has_no_age() {
+        assert_eq!(queue_age_seconds(&message(&[]), 5), None);
+        assert_eq!(
+            queue_age_seconds(&message(&[("enqueued_ms", "soon")]), 5),
+            None
+        );
     }
 }

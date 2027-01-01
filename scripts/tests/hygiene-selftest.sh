@@ -16,4 +16,9 @@ expect bad-term 1
 expect bad-ipc 1
 expect bad-dep 1
 expect bad-global 1
+expect good-allowed 0
+expect bad-reload 1
+expect bad-retry 1
+expect bad-uuid 1
+expect bad-context 1
 exit $rc

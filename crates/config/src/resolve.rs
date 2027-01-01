@@ -186,7 +186,7 @@ fn load_message<T: Message + Default>(text: &str, full_name: &str) -> Result<T, 
     let opts = prost_reflect::DeserializeOptions::new().deny_unknown_fields(true);
     let dynamic = DynamicMessage::deserialize_with_options(desc, value, &opts)
         .map_err(|e| ConfigError::Schema(e.to_string()))?;
-    prost_protovalidate::Validator::new()
+    crate::validator()
         .validate(&dynamic)
         .map_err(|e| ConfigError::Validation(e.to_string()))?;
     Ok(T::decode(dynamic.encode_to_vec().as_slice()).expect("a valid dynamic message decodes"))
@@ -207,9 +207,29 @@ pub fn validate_message<M: Message>(full_name: &str, message: &M) -> Result<(), 
         .ok_or_else(|| ConfigError::Schema(format!("unknown message {full_name}")))?;
     let dynamic = DynamicMessage::decode(desc, message.encode_to_vec().as_slice())
         .map_err(|e| ConfigError::Schema(e.to_string()))?;
-    prost_protovalidate::Validator::new()
+    crate::validator()
         .validate(&dynamic)
         .map_err(|e| ConfigError::Validation(e.to_string()))
+}
+
+/// Like [`validate_message`] for input that must not be echoed back (an API request): on failure
+/// returns only the path of the first field whose rule is broken, never a rule message or a value.
+/// A schema problem is reported as the empty path.
+pub fn first_violated_field<M: Message>(full_name: &str, message: &M) -> Result<(), String> {
+    let desc = pool()
+        .get_message_by_name(full_name)
+        .ok_or_else(String::new)?;
+    let dynamic = DynamicMessage::decode(desc, message.encode_to_vec().as_slice())
+        .map_err(|_| String::new())?;
+    match crate::validator().validate(&dynamic) {
+        Ok(()) => Ok(()),
+        Err(prost_protovalidate::Error::Validation(v)) => Err(v
+            .violations()
+            .first()
+            .map(prost_protovalidate::Violation::field_path)
+            .unwrap_or_default()),
+        Err(_) => Err(String::new()),
+    }
 }
 
 /// Parses and validates a `Group` (YAML or JSON, proto3 JSON mapping).

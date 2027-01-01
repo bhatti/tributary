@@ -309,7 +309,9 @@ impl Sink {
                     .map_err(|e| SinkBuildError::Endpoint {
                         id: cfg.id.clone(),
                         reason: e.to_string(),
-                    })?;
+                    })?
+                    .connect_timeout(std::time::Duration::from_secs(10))
+                    .timeout(std::time::Duration::from_secs(30));
                 let mut client = LogsServiceClient::new(endpoint.connect_lazy());
                 match otlp_grpc_sink::Compression::try_from(o.compression).unwrap_or_default() {
                     otlp_grpc_sink::Compression::CompressionGzip => {

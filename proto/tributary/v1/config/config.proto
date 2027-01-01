@@ -56,9 +56,37 @@ message NodeConfig {
   Cluster cluster = 8;
   // control tunes the control plane this node runs (leader replica); ignored elsewhere.
   ControlSettings control = 9;
+  // usage tunes the usage accounting of a fleet agent; ignored elsewhere.
+  UsageSettings usage = 10;
   // field 6 was a node-wide batching setting that nothing used; batching is per sink.
   reserved 6;
   reserved "batching";
+}
+
+// UsageSettings tunes how a fleet agent meters what it receives and sends. Read when the process
+// starts.
+message UsageSettings {
+  // window_seconds is the length of one usage window (default 60). It must divide a minute, so
+  // every window starts at an aligned time and sits inside one hour.
+  uint32 window_seconds = 1 [
+    (buf.validate.field).uint32 = {
+      in: [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        10,
+        12,
+        15,
+        20,
+        30,
+        60
+      ]
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
 }
 
 // ControlSettings tunes how a control-plane replica paces the nodes that heartbeat to it.
@@ -84,6 +112,43 @@ message ControlSettings {
     (buf.validate.field).double = {
       gte: 0.0001
       lte: 100
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // admin_requests_per_second is the steady request rate the Admin API serves for the tenant
+  // (default 50). Calls beyond it with the burst used up are refused THROTTLED with a retry hint.
+  uint32 admin_requests_per_second = 4 [
+    (buf.validate.field).uint32 = {
+      gte: 1
+      lte: 100000
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // admin_burst is how many Admin API requests may arrive at once before the rate applies
+  // (default 100).
+  uint32 admin_burst = 5 [
+    (buf.validate.field).uint32 = {
+      gte: 1
+      lte: 1000000
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // usage_reports_per_minute is the steady rate of usage reports the control plane accepts from
+  // one node (default 4). A node over it with its burst used up is refused THROTTLED with a retry
+  // hint and keeps its windows spooled.
+  uint32 usage_reports_per_minute = 6 [
+    (buf.validate.field).uint32 = {
+      gte: 1
+      lte: 6000
+    },
+    (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
+  ];
+  // usage_burst is how many usage reports one node may send at once before the rate applies
+  // (default 20).
+  uint32 usage_burst = 7 [
+    (buf.validate.field).uint32 = {
+      gte: 1
+      lte: 10000
     },
     (buf.validate.field).ignore = IGNORE_IF_ZERO_VALUE
   ];

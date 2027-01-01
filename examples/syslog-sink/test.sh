@@ -9,14 +9,17 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
-BUILD_LOG="$(cargo build --quiet -p tributary --manifest-path "$ROOT/Cargo.toml" 2>&1)" || { echo "$BUILD_LOG" >&2; echo "FAIL: build" >&2; exit 1; }
-BIN="$TARGET/debug/tributary"
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"; for p in ${PID:-} ${RECV:-}; do kill "$p" 2>/dev/null || true; done' EXIT
-fail() { echo "FAIL: $*" >&2; exit 1; }
+. "$HERE/../lib.sh"
+build_binary
+ex_begin syslog-sink "The syslog sink: events are sent as RFC 5424 messages in octet-counted frames over TCP to a stand-in receiver (python stdlib); the checks follow the RFC grammar, not the encoder."
+trap 'for p in ${PID:-} ${RECV:-}; do kill "$p" 2>/dev/null || true; done' EXIT
 
-"$BIN" validate --config "$HERE/config.yaml" | grep -q '^OK' || fail "config rejected"
+step "validate the config"
+show_cmd "tributary validate --config examples/syslog-sink/config.yaml"
+"$BIN" validate --config "$HERE/config.yaml" | tee "$WORK/validate.out" | grep -q '^OK' || fail "config rejected"
+note "$(cat "$WORK/validate.out")"
 
+step "start a stand-in receiver that reads octet-counted frames and writes each as one line to $WORK/frames"
 # Receiver: prints its port, then writes each octet-counted frame as one line of $WORK/frames.
 cat > "$WORK/receiver.py" <<'PY'
 import socketserver, sys
@@ -44,18 +47,30 @@ read -r PORT < "$WORK/port"
 
 sed -e "s|127.0.0.1:9464|127.0.0.1:0|" -e "s|127.0.0.1:8088|127.0.0.1:0|" -e "s|127.0.0.1:6514|127.0.0.1:$PORT|" \
   "$HERE/config.yaml" > "$WORK/run.yaml"
+step "start the node: its syslog sink connects to the receiver on 127.0.0.1:$PORT"
+show_cmd "tributary run --config examples/syslog-sink/config.yaml"
 mkfifo "$WORK/stdout"
 "$BIN" run --config "$WORK/run.yaml" > "$WORK/stdout" 2> "$WORK/stderr" &
 PID=$!
 exec 3< "$WORK/stdout"
-HTTP=""
+HTTP=""; METRICS=""
 while read -r line <&3; do
+  echo "$line" >> "$WORK/node.out"
   case "$line" in
     *source=app\ http=*) HTTP="${line##*http=}";;
+    *metrics=*) METRICS="${line##*metrics=}";;
     ready) break;;
   esac
 done
 [ -n "$HTTP" ] || fail "node did not report its address"
+note "node log lines: $(tr '\n' ' ' < "$WORK/node.out")"
+note "metrics http://$METRICS/metrics"
+note "HTTP source $HTTP, receiver 127.0.0.1:$PORT, node log $WORK/stderr"
+
+step "post 2 events over HTTP: an error from web1 with a quote and bracket in a field, and an info line"
+show_cmd "curl -X POST -H 'content-type: application/x-ndjson' --data-binary @- http://$HTTP/v1/events"
+note "request: {\"message\":\"disk almost full\",\"level\":\"error\",\"host.name\":\"web1\",\"note\":\"a\\\"b]c\"} and {\"message\":\"all quiet\",\"level\":\"info\"}"
+T0="$(now)"
 
 curl -fsS -X POST "http://$HTTP/v1/events" -H 'content-type: application/x-ndjson' \
   --data-binary $'{"message":"disk almost full","level":"error","host.name":"web1","note":"a\\"b]c"}\n{"message":"all quiet","level":"info"}\n' >/dev/null || fail "post"
@@ -66,6 +81,12 @@ for _ in $(seq 1 600); do
 done
 [ -f "$WORK/frames" ] && [ "$(wc -l < "$WORK/frames")" -eq 2 ] || fail "want 2 frames"
 
+T1="$(now)"
+step "check the frames the receiver got against the RFC 5424 grammar"
+note "frames as received:"
+sed 's/^/    /' "$WORK/frames" | { [ "$QUIET" = 1 ] && cat >/dev/null || cat; }
+metrics_table "http://$METRICS/metrics" 'events_(received|sent|dropped)_total'
+note "PRI 131 = facility 16 (local0) * 8 + severity 3 (error); the info event gets 134"
 python3 -I - "$WORK/frames" <<'PY' || fail "RFC 5424 grammar"
 import re, sys
 # PRI VERSION TIMESTAMP HOSTNAME APP-NAME PROCID MSGID STRUCTURED-DATA MSG  (RFC 5424 section 6)
@@ -78,10 +99,14 @@ assert int(err.group(1)) == 16 * 8 + 3 and err.group(3) == "web1" and err.group(
 assert 'note="a\\"b\\]c"' in err.group(5), err.group(5)
 assert int(info.group(1)) == 16 * 8 + 6 and info.group(3) == "-", info.groups()
 PY
+rate_line "events delivered as syslog frames" 2 "$(python3 -I -c "print(max($T1-$T0,0.001))")"
 
+
+step "stop the node with SIGTERM"
 kill -TERM "$PID"
 STOPPED=0
 while read -r line <&3; do [ "$line" = "stopped cleanly" ] && STOPPED=1; done
 wait "$PID" || fail "node exit code $?"
+PID=""
 [ "$STOPPED" = 1 ] || fail "no clean stop"
-echo "PASS syslog-sink: 2 events delivered as RFC 5424 messages over octet-counted TCP, severity and facility mapped, structured data escaped, clean drain"
+pass "2 events delivered as RFC 5424 messages over octet-counted TCP, severity and facility mapped, structured data escaped, clean drain"

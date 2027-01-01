@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.fleet.v1;
+
+import "buf/validate/validate.proto";
+import "google/api/annotations.proto";
+import "google/api/field_behavior.proto";
+import "google/protobuf/timestamp.proto";
+import "plexspaces/v1/security/access.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Usage API"
+    version: "1.0"
+    description: "Usage of a tenant: events and bytes received by sources, delivered by sinks, dropped and dead-lettered, counted by the nodes in closed windows and stored by the control plane under the time the node measured them. Reads need the viewer role."
+  }
+  schemes: HTTPS
+  consumes: "application/json"
+  produces: "application/json"
+};
+
+// UsageKind is what a row counts.
+enum UsageKind {
+  // USAGE_KIND_UNSPECIFIED means the row is not split by kind.
+  USAGE_KIND_UNSPECIFIED = 0;
+  // USAGE_KIND_SOURCE_RECEIVED counts events and bytes sources accepted.
+  USAGE_KIND_SOURCE_RECEIVED = 1;
+  // USAGE_KIND_SINK_SENT counts events and bytes sinks delivered.
+  USAGE_KIND_SINK_SENT = 2;
+  // USAGE_KIND_DROPPED counts events discarded, by reason (no bytes).
+  USAGE_KIND_DROPPED = 3;
+  // USAGE_KIND_DEAD_LETTERED counts events a sink gave up on.
+  USAGE_KIND_DEAD_LETTERED = 4;
+}
+
+// UsageGroupBy is a column ListUsage may group by. Rows are ordered by these columns in the
+// order of the enum, so a listing is the same on every call.
+enum UsageGroupBy {
+  // USAGE_GROUP_BY_UNSPECIFIED is not a column.
+  USAGE_GROUP_BY_UNSPECIFIED = 0;
+  // USAGE_GROUP_BY_GROUP groups by the group the node belonged to when it reported.
+  USAGE_GROUP_BY_GROUP = 1;
+  // USAGE_GROUP_BY_NODE groups by node id.
+  USAGE_GROUP_BY_NODE = 2;
+  // USAGE_GROUP_BY_STAGE groups by source or sink stage.
+  USAGE_GROUP_BY_STAGE = 3;
+  // USAGE_GROUP_BY_KIND groups by what is counted.
+  USAGE_GROUP_BY_KIND = 4;
+  // USAGE_GROUP_BY_REASON groups drops by reason.
+  USAGE_GROUP_BY_REASON = 5;
+  // USAGE_GROUP_BY_WINDOW groups by window start, at the resolution the nodes measured.
+  USAGE_GROUP_BY_WINDOW = 6;
+  // USAGE_GROUP_BY_HOUR groups by hour (UTC) of the window start.
+  USAGE_GROUP_BY_HOUR = 7;
+  // USAGE_GROUP_BY_DAY groups by day (UTC) of the window start.
+  USAGE_GROUP_BY_DAY = 8;
+}
+
+// UsageRow is one group of windows summed. Columns the request did not group by are empty.
+message UsageRow {
+  // group is the group of the nodes, when grouped by group.
+  string group = 1 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.max_len = 63
+  ];
+  // node is the node id, when grouped by node.
+  string node = 2 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.max_len = 256
+  ];
+  // stage is the source or sink stage, when grouped by stage.
+  string stage = 3 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.max_len = 128
+  ];
+  // kind is what is counted, when grouped by kind.
+  UsageKind kind = 4 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).enum.defined_only = true
+  ];
+  // reason is the drop reason, when grouped by reason.
+  string reason = 5 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).string.max_len = 64
+  ];
+  // window_start is the start of the window, hour or day, when grouped by one of them.
+  google.protobuf.Timestamp window_start = 6 [(google.api.field_behavior) = OUTPUT_ONLY];
+  // events is the number of events.
+  uint64 events = 7 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).uint64.lte = 9223372036854775807
+  ];
+  // bytes is the number of bytes (node encoding).
+  uint64 bytes = 8 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).uint64.lte = 9223372036854775807
+  ];
+  // windows is how many node windows were summed.
+  uint64 windows = 9 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).uint64.lte = 9223372036854775807
+  ];
+  // late_windows is how many of them reached the control plane more than 5 minutes after they
+  // closed (a node that was disconnected). Their numbers are in the right window anyway.
+  uint64 late_windows = 10 [
+    (google.api.field_behavior) = OUTPUT_ONLY,
+    (buf.validate.field).uint64.lte = 9223372036854775807
+  ];
+}
+
+// ListUsageRequest is the request for ListUsage.
+message ListUsageRequest {
+  // parent is the tenant.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // start_time is the start of the range (inclusive), by window start time.
+  google.protobuf.Timestamp start_time = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // end_time is the end of the range (exclusive); the range is at most 32 days.
+  google.protobuf.Timestamp end_time = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // filter keeps matching windows: terms `field = "value"` joined by AND, with field one of
+  // group, node, stage, kind (SOURCE_RECEIVED, SINK_SENT, DROPPED, DEAD_LETTERED) and reason.
+  string filter = 4 [(buf.validate.field).string.max_len = 512];
+  // group_by lists the columns to group by (at most 8); empty sums everything into one row.
+  repeated UsageGroupBy group_by = 5 [(buf.validate.field).repeated = {
+    max_items: 8
+    unique: true
+    items: {
+      enum: {
+        defined_only: true
+        not_in: [0]
+      }
+    }
+  }];
+  // order_by is `asc` (the default) or `desc`: the order of the rows by the group_by columns,
+  // taken in the order of the enum, so a listing is the same on every call.
+  string order_by = 6 [(buf.validate.field).string = {
+    in: [
+      "",
+      "asc",
+      "desc"
+    ]
+  }];
+  // page_size is the maximum number of rows (default 100, max 1000).
+  int32 page_size = 7 [(buf.validate.field).int32 = {
+    gte: 0
+    lte: 1000
+  }];
+  // page_token continues a previous listing; it is only valid with the same request.
+  string page_token = 8 [(buf.validate.field).string.max_len = 1024];
+}
+
+// ListUsageResponse is the response for ListUsage.
+message ListUsageResponse {
+  // rows is one page.
+  repeated UsageRow rows = 1 [(buf.validate.field).repeated.max_items = 1000];
+  // next_page_token is empty on the last page.
+  string next_page_token = 2 [(buf.validate.field).string.max_len = 1024];
+}
+
+// GetUsageSummaryRequest is the request for GetUsageSummary.
+message GetUsageSummaryRequest {
+  // parent is the tenant.
+  string parent = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}$"
+  ];
+  // start_time is the start of the range (inclusive), by window start time.
+  google.protobuf.Timestamp start_time = 2 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // end_time is the end of the range (exclusive); the range is at most 32 days.
+  google.protobuf.Timestamp end_time = 3 [
+    (google.api.field_behavior) = REQUIRED,
+    (buf.validate.field).required = true
+  ];
+  // filter is as in ListUsageRequest.
+  string filter = 4 [(buf.validate.field).string.max_len = 512];
+}
+
+// UsageSummary is the totals of a tenant over a range.
+message UsageSummary {
+  // received_events is the events sources accepted.
+  uint64 received_events = 1 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  // received_bytes is the bytes sources accepted.
+  uint64 received_bytes = 2 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  // sent_events is the events sinks delivered.
+  uint64 sent_events = 3 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  // sent_bytes is the bytes sinks delivered.
+  uint64 sent_bytes = 4 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  // dropped_events is the events discarded.
+  uint64 dropped_events = 5 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  // dead_lettered_events is the events given up on.
+  uint64 dead_lettered_events = 6 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  // windows is how many node windows were summed.
+  uint64 windows = 7 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  // late_windows is how many arrived more than 5 minutes after they closed.
+  uint64 late_windows = 8 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  // first_window is the earliest window start in the range; empty when there is none.
+  google.protobuf.Timestamp first_window = 9;
+  // last_window is the latest window start in the range; empty when there is none.
+  google.protobuf.Timestamp last_window = 10;
+}
+
+// UsageService reads the usage the nodes of a tenant reported.
+service UsageService {
+  option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_tag) = {description: "Usage"};
+
+  // List usage.
+  rpc ListUsage(ListUsageRequest) returns (ListUsageResponse) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{parent=tenants/*}/usage"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "List usage"
+      description: "Sums the usage windows in a time range, grouped by the requested columns, in a stable order with cursor paging. A window counts in the time the node measured it, however late it arrived. Needs the viewer role."
+      tags: "Usage"
+    };
+  }
+  // Get a usage summary.
+  rpc GetUsageSummary(GetUsageSummaryRequest) returns (UsageSummary) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{parent=tenants/*}/usageSummary"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get a usage summary"
+      description: "Totals of received, sent, dropped and dead-lettered events and bytes over a time range. Needs the viewer role."
+      tags: "Usage"
+    };
+  }
+}

@@ -40,7 +40,9 @@ pub enum IdentityError {
 fn lost_race(e: StoreError) -> IdentityError {
     match e {
         StoreError::Conflict { .. } => IdentityError::Refused,
-        StoreError::Backend { .. } | StoreError::Corrupt { .. } => IdentityError::Store(e),
+        StoreError::Backend { .. }
+        | StoreError::DeadlineExceeded { .. }
+        | StoreError::Corrupt { .. } => IdentityError::Store(e),
     }
 }
 
@@ -82,7 +84,27 @@ pub async fn create_token(
     ttl_ms: u64,
     max_uses: u32,
 ) -> Result<String, IdentityError> {
-    let id = ulid::Ulid::new().to_string();
+    create_token_as(
+        store,
+        ulid::Ulid::new().to_string(),
+        labels,
+        now_ms,
+        ttl_ms,
+        max_uses,
+    )
+    .await
+}
+
+/// Like [`create_token`] with a caller-chosen id (a ULID), which makes a retried request an
+/// exact duplicate: creating the same id twice conflicts, and the secret was shown only once.
+pub async fn create_token_as(
+    store: &Store,
+    id: String,
+    labels: BTreeMap<String, String>,
+    now_ms: u64,
+    ttl_ms: u64,
+    max_uses: u32,
+) -> Result<String, IdentityError> {
     let secret = random_secret()?;
     let record = EnrollmentToken {
         id: id.clone(),
@@ -96,6 +118,16 @@ pub async fn create_token(
     Ok(format!("{id}.{secret}"))
 }
 
+/// Whether `id` can name a node: letters, digits, `.`, `_` and `-`, starting alphanumeric (the
+/// pattern of the node resource name), so a node id can never address another key (`a/b`, `..`),
+/// be spelled two ways, or carry text an error would have to echo.
+fn valid_node_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && id.len() <= 256
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 /// Redeems `token` for `node_id`; returns the node's new secret (shown once).
 pub async fn enroll(
     store: &Store,
@@ -103,6 +135,9 @@ pub async fn enroll(
     node_id: &str,
     now_ms: u64,
 ) -> Result<String, IdentityError> {
+    if !valid_node_id(node_id) {
+        return Err(IdentityError::Refused);
+    }
     let (id, secret) = token.split_once('.').ok_or(IdentityError::Refused)?;
     let mut claimed = None;
     for _ in 0..CLAIM_ATTEMPTS {
@@ -175,7 +210,16 @@ pub async fn revoke(store: &Store, node_id: &str) -> Result<(), IdentityError> {
     Ok(())
 }
 
-/// Every enrolled node, sorted by id.
+/// The record of one node.
+pub async fn get(store: &Store, node_id: &str) -> Result<Option<NodeRecord>, StoreError> {
+    Ok(store
+        .latest::<NodeRecord>(&node_key(node_id))
+        .await?
+        .map(|(_, r)| r))
+}
+
+/// Every enrolled node, sorted by id. Reads the whole collection: for background work (a fleet
+/// preview), never for an API page.
 pub async fn nodes(store: &Store) -> Result<Vec<NodeRecord>, IdentityError> {
     let mut out = Vec::new();
     for id in store.children("nodes").await? {
@@ -211,6 +255,23 @@ mod tests {
 
     fn labels() -> BTreeMap<String, String> {
         [("role".to_string(), "edge".to_string())].into()
+    }
+
+    #[tokio::test]
+    async fn a_node_id_that_could_address_another_key_is_refused_and_spends_no_token() {
+        let s = store();
+        let token = create_token(&s, labels(), 1_000, 60_000, 1).await.unwrap();
+        for id in ["", "a/b", "..", "a b", "n1/", "-lead", "n\u{e9}", "a%2Fb"] {
+            assert!(
+                matches!(
+                    enroll(&s, &token, id, 2_000).await,
+                    Err(IdentityError::Refused)
+                ),
+                "{id:?} was accepted"
+            );
+        }
+        // The single-use token survived every refusal.
+        enroll(&s, &token, "edge_1.eu-west", 3_000).await.unwrap();
     }
 
     #[tokio::test]

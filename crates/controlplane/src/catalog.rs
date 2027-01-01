@@ -20,8 +20,18 @@ pub(crate) fn group_key(id: &str) -> String {
     format!("groups/{id}")
 }
 
+/// The key of a fragment version, `fragment-versions/{fragment}/{ulid}`: the versions of one
+/// fragment are one collection, so listing them reads no other fragment's.
 pub(crate) fn fragment_key(name: &str) -> String {
-    format!("fragment-versions/{}", short(name))
+    let mut parts = name.rsplit('/');
+    let ulid = parts.next().unwrap_or(name);
+    let fragment = parts.nth(1).unwrap_or_default();
+    format!("fragment-versions/{fragment}/{ulid}")
+}
+
+/// The collection of the versions of the fragment named `name`.
+pub(crate) fn fragment_versions_prefix(fragment: &str) -> String {
+    format!("fragment-versions/{}", short(fragment))
 }
 
 pub(crate) fn software_key(version: &str) -> String {
@@ -39,8 +49,11 @@ pub(crate) fn rollout_shard_key(group_name: &str, shard: u32) -> String {
 
 const MARKER: &str = "catalog/marker";
 
-/// Marker versions kept; older ones are deleted so reading the newest stays one small listing.
-const MARKER_KEPT: u64 = 4;
+/// Newest marker versions always kept; older ones are deleted once past the store's safety age
+/// (`Store::trim`) so reading the newest stays a short listing. Only the number of the newest
+/// version is read, and a stalled `touch` that re-creates a trimmed number leaves it unmoved, but
+/// whatever it announced was stored before it began, so a later touch (which moved it) covers it.
+const MARKER_KEPT: usize = 4;
 
 /// Records that something a heartbeat depends on changed, after the change itself is stored (a
 /// replica that sees the new generation therefore sees the change). Other replicas notice within
@@ -52,11 +65,7 @@ pub async fn touch(store: &Store, changed: &str) -> Result<(), StoreError> {
     for _ in 0..8 {
         let next = generation(store).await? + 1;
         match store.create(MARKER, next, &marker).await {
-            Ok(()) => {
-                return store
-                    .trim_before(MARKER, next.saturating_sub(MARKER_KEPT))
-                    .await
-            }
+            Ok(()) => return store.trim(MARKER, MARKER_KEPT).await,
             Err(StoreError::Conflict { .. }) => continue,
             Err(e) => return Err(e),
         }
@@ -97,10 +106,20 @@ pub async fn get_group(store: &Store, id: &str) -> Result<Option<Group>, StoreEr
 
 /// The newest revision of every group, sorted by id.
 pub async fn groups(store: &Store) -> Result<Vec<Group>, StoreError> {
+    Ok(groups_with_versions(store)
+        .await?
+        .into_iter()
+        .map(|(_, g)| g)
+        .collect())
+}
+
+/// The newest revision of every group with its version in the group's log (which only grows),
+/// sorted by id.
+pub(crate) async fn groups_with_versions(store: &Store) -> Result<Vec<(u64, Group)>, StoreError> {
     let mut out = Vec::new();
     for id in store.children("groups").await? {
-        if let Some(g) = get_group(store, &id).await? {
-            out.push(g);
+        if let Some(found) = store.latest::<Group>(&group_key(&id)).await? {
+            out.push(found);
         }
     }
     Ok(out)
@@ -158,26 +177,6 @@ pub async fn pinned_versions(
         }
     }
     Ok(versions)
-}
-
-/// The versions of the config fragment named `parent`, oldest first (version ids are ULIDs).
-pub async fn fragment_versions(
-    store: &Store,
-    parent: &str,
-) -> Result<Vec<ConfigFragmentVersion>, StoreError> {
-    let prefix = format!("{parent}/versions/");
-    let mut out = Vec::new();
-    for id in store.children("fragment-versions").await? {
-        if let Some((_, v)) = store
-            .latest::<ConfigFragmentVersion>(&format!("fragment-versions/{id}"))
-            .await?
-        {
-            if v.name.starts_with(&prefix) {
-                out.push(v);
-            }
-        }
-    }
-    Ok(out)
 }
 
 /// Stores a config fragment version; versions are immutable, so a second write conflicts.

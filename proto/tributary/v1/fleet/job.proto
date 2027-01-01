@@ -170,8 +170,19 @@ message ListJobsRequest {
     gte: 0
     lte: 1000
   }];
-  // page_token continues a previous listing.
+  // page_token continues a previous listing; it is only valid with the same request.
   string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+  // filter keeps matching jobs: terms `field = "value"` joined by AND, with field one of `state`
+  // (RUNNING, COMPLETED, EXPIRED, CANCELLED) and `kind` (restart, drain, collect_diagnostics,
+  // preview_fleet, prune_jobs).
+  string filter = 4 [(buf.validate.field).string.max_len = 512];
+  // order_by is empty or `name`: oldest first, since job ids are ULIDs (see ListNodesRequest).
+  string order_by = 5 [(buf.validate.field).string = {
+    in: [
+      "",
+      "name"
+    ]
+  }];
 }
 
 // ListJobsResponse is the response for ListJobs.
@@ -219,8 +230,18 @@ message ListJobResultsRequest {
     gte: 0
     lte: 1000
   }];
-  // page_token continues a previous listing.
+  // page_token continues a previous listing; it is only valid with the same request.
   string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+  // filter keeps matching results: terms `field = "value"` joined by AND, with field `succeeded`
+  // ("true" or "false").
+  string filter = 4 [(buf.validate.field).string.max_len = 512];
+  // order_by is empty or `name`: ascending by node id (see ListNodesRequest).
+  string order_by = 5 [(buf.validate.field).string = {
+    in: [
+      "",
+      "name"
+    ]
+  }];
 }
 
 // ListJobResultsResponse is the response for ListJobResults.
@@ -239,6 +260,8 @@ message CancelJobRequest {
     (google.api.resource_reference) = {type: "tributary.dev/Job"},
     (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/jobs/[0-9A-HJKMNP-TV-Z]{26}$"
   ];
+  // request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID.
+  string request_id = 2 [(buf.validate.field).string.pattern = "^([0-9A-HJKMNP-TV-Z]{26})?$"];
 }
 
 // RetryJobRequest asks for a second go at the nodes (or the control-plane run) that failed.
@@ -249,6 +272,8 @@ message RetryJobRequest {
     (google.api.resource_reference) = {type: "tributary.dev/Job"},
     (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/jobs/[0-9A-HJKMNP-TV-Z]{26}$"
   ];
+  // request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID.
+  string request_id = 2 [(buf.validate.field).string.pattern = "^([0-9A-HJKMNP-TV-Z]{26})?$"];
 }
 
 // JobService creates and reads jobs: asynchronous work on nodes or on the control plane.

@@ -21,6 +21,7 @@ mod platform;
 mod queue;
 mod supervision;
 mod telemetry;
+mod usage;
 
 pub use actors::RuntimeError;
 pub use adapters::fleet::{

@@ -18,3 +18,9 @@ kill -TERM %1
 Observe: the archive holds both events, alerts only the error; the pipeline stage counts 3 in and 3 out because the error was copied once (each extra copy is an event at that stage, so in = out + dropped holds). An event no output wants is dropped and counted as `filtered`.
 
 Automated: `bash examples/fan-out/test.sh` (also run by `make test-examples`). Docs: [outputs](../../docs/configuration.md#outputs-fan-out-and-routing-by-condition), [use case](../../docs/use-cases.md#fan-out-one-stream-several-destinations), [counting rule](../../docs/operations.md#counting-rule).
+
+## Run it yourself
+
+- The whole example, narrated (each step, request, response and metrics are printed): `bash examples/fan-out/test.sh`. Its logs and outputs stay in `target/examples/fan-out/`; `QUIET=1` prints one line.
+- Start the node alone and read its log and metrics: `scripts/tributary.sh start-data examples/fan-out/config.yaml`, then `scripts/tributary.sh logs data-1` and `scripts/tributary.sh metrics data-1`. Send data as the script does (`tributary send-test --endpoint http://<otlp address from the log> --count 1000`). Stop with `scripts/tributary.sh stop all`.
+- All examples: `examples/test_all.sh` (`--list`, `--resume`). See [getting started](../../docs/getting-started.md).

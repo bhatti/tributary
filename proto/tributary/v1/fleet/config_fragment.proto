@@ -255,8 +255,18 @@ message ListConfigFragmentsRequest {
     gte: 0
     lte: 1000
   }];
-  // page_token continues a previous listing.
+  // page_token continues a previous listing; it is only valid with the same request.
   string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+  // filter keeps matching config fragments: terms `field = "value"` joined by AND, with field
+  // `display_name`.
+  string filter = 4 [(buf.validate.field).string.max_len = 512];
+  // order_by is empty or `name`: ascending by resource name (see ListNodesRequest).
+  string order_by = 5 [(buf.validate.field).string = {
+    in: [
+      "",
+      "name"
+    ]
+  }];
 }
 
 // ListConfigFragmentsResponse is the response for ListConfigFragments.
@@ -279,8 +289,17 @@ message ListConfigFragmentVersionsRequest {
     gte: 0
     lte: 1000
   }];
-  // page_token continues a previous listing.
+  // page_token continues a previous listing; it is only valid with the same request.
   string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+  // filter keeps matching versions: terms `field = "value"` joined by AND, with field `sha256`.
+  string filter = 4 [(buf.validate.field).string.max_len = 512];
+  // order_by is empty or `name`: oldest first, since version ids are ULIDs (see ListNodesRequest).
+  string order_by = 5 [(buf.validate.field).string = {
+    in: [
+      "",
+      "name"
+    ]
+  }];
 }
 
 // ListConfigFragmentVersionsResponse is the response for ListConfigFragmentVersions.

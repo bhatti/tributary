@@ -1,0 +1,376 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Tributary Usage API",
+    "description": "Usage of a tenant: events and bytes received by sources, delivered by sinks, dropped and dead-lettered, counted by the nodes in closed windows and stored by the control plane under the time the node measured them. Reads need the viewer role.",
+    "version": "1.0"
+  },
+  "tags": [
+    {
+      "name": "UsageService",
+      "description": "Usage"
+    }
+  ],
+  "schemes": [
+    "https"
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "paths": {
+    "/v1/{parent}/usage": {
+      "get": {
+        "summary": "List usage",
+        "description": "Sums the usage windows in a time range, grouped by the requested columns, in a stable order with cursor paging. A window counts in the time the node measured it, however late it arrived. Needs the viewer role.",
+        "operationId": "ListUsage",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/ListUsageResponse"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "parent is the tenant.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+"
+          },
+          {
+            "name": "startTime",
+            "description": "start_time is the start of the range (inclusive), by window start time.",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "end_time is the end of the range (exclusive); the range is at most 32 days.",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "filter",
+            "description": "filter keeps matching windows: terms `field = \"value\"` joined by AND, with field one of\ngroup, node, stage, kind (SOURCE_RECEIVED, SINK_SENT, DROPPED, DEAD_LETTERED) and reason.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "groupBy",
+            "description": "group_by lists the columns to group by (at most 8); empty sums everything into one row.\n\n - USAGE_GROUP_BY_UNSPECIFIED: USAGE_GROUP_BY_UNSPECIFIED is not a column.\n - USAGE_GROUP_BY_GROUP: USAGE_GROUP_BY_GROUP groups by the group the node belonged to when it reported.\n - USAGE_GROUP_BY_NODE: USAGE_GROUP_BY_NODE groups by node id.\n - USAGE_GROUP_BY_STAGE: USAGE_GROUP_BY_STAGE groups by source or sink stage.\n - USAGE_GROUP_BY_KIND: USAGE_GROUP_BY_KIND groups by what is counted.\n - USAGE_GROUP_BY_REASON: USAGE_GROUP_BY_REASON groups drops by reason.\n - USAGE_GROUP_BY_WINDOW: USAGE_GROUP_BY_WINDOW groups by window start, at the resolution the nodes measured.\n - USAGE_GROUP_BY_HOUR: USAGE_GROUP_BY_HOUR groups by hour (UTC) of the window start.\n - USAGE_GROUP_BY_DAY: USAGE_GROUP_BY_DAY groups by day (UTC) of the window start.",
+            "in": "query",
+            "required": false,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "USAGE_GROUP_BY_UNSPECIFIED",
+                "USAGE_GROUP_BY_GROUP",
+                "USAGE_GROUP_BY_NODE",
+                "USAGE_GROUP_BY_STAGE",
+                "USAGE_GROUP_BY_KIND",
+                "USAGE_GROUP_BY_REASON",
+                "USAGE_GROUP_BY_WINDOW",
+                "USAGE_GROUP_BY_HOUR",
+                "USAGE_GROUP_BY_DAY"
+              ]
+            },
+            "collectionFormat": "multi"
+          },
+          {
+            "name": "orderBy",
+            "description": "order_by is `asc` (the default) or `desc`: the order of the rows by the group_by columns,\ntaken in the order of the enum, so a listing is the same on every call.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "pageSize",
+            "description": "page_size is the maximum number of rows (default 100, max 1000).",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "format": "int32"
+          },
+          {
+            "name": "pageToken",
+            "description": "page_token continues a previous listing; it is only valid with the same request.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "Usage"
+        ]
+      }
+    },
+    "/v1/{parent}/usageSummary": {
+      "get": {
+        "summary": "Get a usage summary",
+        "description": "Totals of received, sent, dropped and dead-lettered events and bytes over a time range. Needs the viewer role.",
+        "operationId": "GetUsageSummary",
+        "responses": {
+          "200": {
+            "description": "A successful response.",
+            "schema": {
+              "$ref": "#/definitions/UsageSummary"
+            }
+          },
+          "default": {
+            "description": "An unexpected error response.",
+            "schema": {
+              "$ref": "#/definitions/Status"
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "parent",
+            "description": "parent is the tenant.",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "pattern": "tenants/[^/]+"
+          },
+          {
+            "name": "startTime",
+            "description": "start_time is the start of the range (inclusive), by window start time.",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "endTime",
+            "description": "end_time is the end of the range (exclusive); the range is at most 32 days.",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "format": "date-time"
+          },
+          {
+            "name": "filter",
+            "description": "filter is as in ListUsageRequest.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          }
+        ],
+        "tags": [
+          "Usage"
+        ]
+      }
+    }
+  },
+  "definitions": {
+    "Any": {
+      "type": "object",
+      "properties": {
+        "@type": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": {}
+    },
+    "ListUsageResponse": {
+      "type": "object",
+      "properties": {
+        "rows": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/UsageRow"
+          },
+          "description": "rows is one page."
+        },
+        "nextPageToken": {
+          "type": "string",
+          "description": "next_page_token is empty on the last page."
+        }
+      },
+      "description": "ListUsageResponse is the response for ListUsage."
+    },
+    "Status": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "integer",
+          "format": "int32"
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "$ref": "#/definitions/Any"
+          }
+        }
+      }
+    },
+    "UsageGroupBy": {
+      "type": "string",
+      "enum": [
+        "USAGE_GROUP_BY_UNSPECIFIED",
+        "USAGE_GROUP_BY_GROUP",
+        "USAGE_GROUP_BY_NODE",
+        "USAGE_GROUP_BY_STAGE",
+        "USAGE_GROUP_BY_KIND",
+        "USAGE_GROUP_BY_REASON",
+        "USAGE_GROUP_BY_WINDOW",
+        "USAGE_GROUP_BY_HOUR",
+        "USAGE_GROUP_BY_DAY"
+      ],
+      "default": "USAGE_GROUP_BY_UNSPECIFIED",
+      "description": "UsageGroupBy is a column ListUsage may group by. Rows are ordered by these columns in the\norder of the enum, so a listing is the same on every call.\n\n - USAGE_GROUP_BY_UNSPECIFIED: USAGE_GROUP_BY_UNSPECIFIED is not a column.\n - USAGE_GROUP_BY_GROUP: USAGE_GROUP_BY_GROUP groups by the group the node belonged to when it reported.\n - USAGE_GROUP_BY_NODE: USAGE_GROUP_BY_NODE groups by node id.\n - USAGE_GROUP_BY_STAGE: USAGE_GROUP_BY_STAGE groups by source or sink stage.\n - USAGE_GROUP_BY_KIND: USAGE_GROUP_BY_KIND groups by what is counted.\n - USAGE_GROUP_BY_REASON: USAGE_GROUP_BY_REASON groups drops by reason.\n - USAGE_GROUP_BY_WINDOW: USAGE_GROUP_BY_WINDOW groups by window start, at the resolution the nodes measured.\n - USAGE_GROUP_BY_HOUR: USAGE_GROUP_BY_HOUR groups by hour (UTC) of the window start.\n - USAGE_GROUP_BY_DAY: USAGE_GROUP_BY_DAY groups by day (UTC) of the window start."
+    },
+    "UsageRow": {
+      "type": "object",
+      "properties": {
+        "group": {
+          "type": "string",
+          "description": "group is the group of the nodes, when grouped by group.",
+          "readOnly": true
+        },
+        "node": {
+          "type": "string",
+          "description": "node is the node id, when grouped by node.",
+          "readOnly": true
+        },
+        "stage": {
+          "type": "string",
+          "description": "stage is the source or sink stage, when grouped by stage.",
+          "readOnly": true
+        },
+        "kind": {
+          "$ref": "#/definitions/v1.UsageKind",
+          "description": "kind is what is counted, when grouped by kind.",
+          "readOnly": true
+        },
+        "reason": {
+          "type": "string",
+          "description": "reason is the drop reason, when grouped by reason.",
+          "readOnly": true
+        },
+        "windowStart": {
+          "type": "string",
+          "format": "date-time",
+          "description": "window_start is the start of the window, hour or day, when grouped by one of them.",
+          "readOnly": true
+        },
+        "events": {
+          "type": "string",
+          "format": "uint64",
+          "description": "events is the number of events.",
+          "readOnly": true
+        },
+        "bytes": {
+          "type": "string",
+          "format": "uint64",
+          "description": "bytes is the number of bytes (node encoding).",
+          "readOnly": true
+        },
+        "windows": {
+          "type": "string",
+          "format": "uint64",
+          "description": "windows is how many node windows were summed.",
+          "readOnly": true
+        },
+        "lateWindows": {
+          "type": "string",
+          "format": "uint64",
+          "description": "late_windows is how many of them reached the control plane more than 5 minutes after they\nclosed (a node that was disconnected). Their numbers are in the right window anyway.",
+          "readOnly": true
+        }
+      },
+      "description": "UsageRow is one group of windows summed. Columns the request did not group by are empty."
+    },
+    "UsageSummary": {
+      "type": "object",
+      "properties": {
+        "receivedEvents": {
+          "type": "string",
+          "format": "uint64",
+          "description": "received_events is the events sources accepted."
+        },
+        "receivedBytes": {
+          "type": "string",
+          "format": "uint64",
+          "description": "received_bytes is the bytes sources accepted."
+        },
+        "sentEvents": {
+          "type": "string",
+          "format": "uint64",
+          "description": "sent_events is the events sinks delivered."
+        },
+        "sentBytes": {
+          "type": "string",
+          "format": "uint64",
+          "description": "sent_bytes is the bytes sinks delivered."
+        },
+        "droppedEvents": {
+          "type": "string",
+          "format": "uint64",
+          "description": "dropped_events is the events discarded."
+        },
+        "deadLetteredEvents": {
+          "type": "string",
+          "format": "uint64",
+          "description": "dead_lettered_events is the events given up on."
+        },
+        "windows": {
+          "type": "string",
+          "format": "uint64",
+          "description": "windows is how many node windows were summed."
+        },
+        "lateWindows": {
+          "type": "string",
+          "format": "uint64",
+          "description": "late_windows is how many arrived more than 5 minutes after they closed."
+        },
+        "firstWindow": {
+          "type": "string",
+          "format": "date-time",
+          "description": "first_window is the earliest window start in the range; empty when there is none."
+        },
+        "lastWindow": {
+          "type": "string",
+          "format": "date-time",
+          "description": "last_window is the latest window start in the range; empty when there is none."
+        }
+      },
+      "description": "UsageSummary is the totals of a tenant over a range."
+    },
+    "v1.UsageKind": {
+      "type": "string",
+      "enum": [
+        "USAGE_KIND_UNSPECIFIED",
+        "USAGE_KIND_SOURCE_RECEIVED",
+        "USAGE_KIND_SINK_SENT",
+        "USAGE_KIND_DROPPED",
+        "USAGE_KIND_DEAD_LETTERED"
+      ],
+      "default": "USAGE_KIND_UNSPECIFIED",
+      "description": "UsageKind is what a row counts.\n\n - USAGE_KIND_UNSPECIFIED: USAGE_KIND_UNSPECIFIED means the row is not split by kind.\n - USAGE_KIND_SOURCE_RECEIVED: USAGE_KIND_SOURCE_RECEIVED counts events and bytes sources accepted.\n - USAGE_KIND_SINK_SENT: USAGE_KIND_SINK_SENT counts events and bytes sinks delivered.\n - USAGE_KIND_DROPPED: USAGE_KIND_DROPPED counts events discarded, by reason (no bytes).\n - USAGE_KIND_DEAD_LETTERED: USAGE_KIND_DEAD_LETTERED counts events a sink gave up on."
+    }
+  }
+}

@@ -58,8 +58,19 @@ message ListNodesRequest {
     gte: 0
     lte: 1000
   }];
-  // page_token continues a previous listing.
+  // page_token continues a previous listing; it is only valid with the same request.
   string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+  // filter keeps matching items: terms `field = "value"` joined by AND, with field one of
+  // `revoked` ("true" or "false") and `labels.<key>`.
+  string filter = 4 [(buf.validate.field).string.max_len = 512];
+  // order_by is empty or `name`: ascending by resource name, the order object stores list in (a
+  // descending order would read the whole listing, which a page never does).
+  string order_by = 5 [(buf.validate.field).string = {
+    in: [
+      "",
+      "name"
+    ]
+  }];
 }
 
 // ListNodesResponse is the response for ListNodes.
@@ -70,19 +81,49 @@ message ListNodesResponse {
   string next_page_token = 2 [(buf.validate.field).string.max_len = 1024];
 }
 
+// GetNodeRequest is the request for GetNode.
+message GetNodeRequest {
+  // name is the node resource name.
+  string name = 1 [
+    (google.api.field_behavior) = REQUIRED,
+    (google.api.resource_reference) = {type: "tributary.dev/Node"},
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/nodes/[A-Za-z0-9][A-Za-z0-9._-]{0,255}$"
+  ];
+}
+
 // RevokeNodeRequest is the request for RevokeNode.
 message RevokeNodeRequest {
   // name is the node resource name.
   string name = 1 [
     (google.api.field_behavior) = REQUIRED,
     (google.api.resource_reference) = {type: "tributary.dev/Node"},
-    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/nodes/.{1,256}$"
+    (buf.validate.field).string.pattern = "^tenants/[a-z][a-z0-9-]{0,62}/nodes/[A-Za-z0-9][A-Za-z0-9._-]{0,255}$"
   ];
+  // request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID.
+  string request_id = 2 [(buf.validate.field).string.pattern = "^([0-9A-HJKMNP-TV-Z]{26})?$"];
 }
 
-// NodeService lists and revokes enrolled nodes.
+// NodeService reads and revokes enrolled nodes.
 service NodeService {
   option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_tag) = {description: "Enrolled nodes"};
+
+  // Get a node.
+  rpc GetNode(GetNodeRequest) returns (Node) {
+    option (plexspaces.security.v1.access) = {
+      user: USER_ACCESS_MEMBER
+      roles: [
+        "viewer",
+        "operator",
+        "admin"
+      ]
+    };
+    option (google.api.http) = {get: "/v1/{name=tenants/*/nodes/*}"};
+    option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_operation) = {
+      summary: "Get a node"
+      description: "Returns one enrolled node with its labels. Needs the viewer role."
+      tags: "Nodes"
+    };
+  }
 
   // List nodes.
   rpc ListNodes(ListNodesRequest) returns (ListNodesResponse) {
@@ -166,6 +207,9 @@ message CreateEnrollmentTokenRequest {
   // max_uses is how many distinct nodes may enroll with the token (for pods created from one
   // manifest); 0 means one. Each node still receives its own secret.
   uint32 max_uses = 4 [(buf.validate.field).uint32.lte = 100000];
+  // request_id is the id of the token, so a retry of a call whose response was lost is refused as
+  // already existing (the secret is shown once and never stored, so it cannot be shown again). A ULID.
+  string request_id = 5 [(buf.validate.field).string.pattern = "^([0-9A-HJKMNP-TV-Z]{26})?$"];
 }
 
 // EnrollmentTokenService creates enrollment tokens.
@@ -251,6 +295,8 @@ message CreateSoftwareReleaseRequest {
     (google.api.field_behavior) = REQUIRED,
     (buf.validate.field).required = true
   ];
+  // request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID.
+  string request_id = 4 [(buf.validate.field).string.pattern = "^([0-9A-HJKMNP-TV-Z]{26})?$"];
 }
 
 // GetSoftwareReleaseRequest is the request for GetSoftwareRelease.
@@ -275,8 +321,17 @@ message ListSoftwareReleasesRequest {
     gte: 0
     lte: 1000
   }];
-  // page_token continues a previous listing.
+  // page_token continues a previous listing; it is only valid with the same request.
   string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+  // filter keeps matching items: terms `field = "value"` joined by AND, with field `sha256`.
+  string filter = 4 [(buf.validate.field).string.max_len = 512];
+  // order_by is empty or `name`: ascending by resource name (see ListNodesRequest).
+  string order_by = 5 [(buf.validate.field).string = {
+    in: [
+      "",
+      "name"
+    ]
+  }];
 }
 
 // ListSoftwareReleasesResponse is the response for ListSoftwareReleases.
@@ -363,6 +418,9 @@ message AuditEntry {
   // resource is the resource name the call acted on.
   string resource = 5 [(buf.validate.field).string.max_len = 512];
   reserved 6, 7;
+  // request_id is the request id of the call (the `x-request-id` the client sent or the server
+  // made), the same one the logs and the response carry.
+  string request_id = 8 [(buf.validate.field).string.pattern = "^([0-9A-HJKMNP-TV-Z]{26})?$"];
 }
 
 // ListAuditEntriesRequest is the request for ListAuditEntries.
@@ -377,8 +435,18 @@ message ListAuditEntriesRequest {
     gte: 0
     lte: 1000
   }];
-  // page_token continues a previous listing.
+  // page_token continues a previous listing; it is only valid with the same request.
   string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+  // filter keeps matching entries: terms `field = "value"` joined by AND, with field one of
+  // `caller` and `method` (the full gRPC method name).
+  string filter = 4 [(buf.validate.field).string.max_len = 512];
+  // order_by is empty or `name`: oldest first, since entry ids are ULIDs (see ListNodesRequest).
+  string order_by = 5 [(buf.validate.field).string = {
+    in: [
+      "",
+      "name"
+    ]
+  }];
 }
 
 // ListAuditEntriesResponse is the response for ListAuditEntries.

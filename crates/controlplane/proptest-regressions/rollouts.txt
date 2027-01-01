@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 2018b1dbd1296431c3f36fd578b12ef7e93f017c7b4911b76babfed5357c30ac # shrinks to steps = [(7, true, false, 0), (0, false, false, 5000), (1, false, false, 0)], canary = false, max_concurrent = 1
+cc b23960119985f8df4cf20bba1c5cc6f9f92738e0c967dd72dba1b5082bf57146 # shrinks to replicas = 4, per_replica = 17, reload_every = 4

@@ -25,3 +25,9 @@ kill -TERM %1
 Observe: the first command yields two events (the second after the idle flush), `{"user":"ann"}` a map body, `not json` a flagged text body, and received = sent for every source. The same `breaker` works on `fileTail` sources; there the checkpoint stays before an open record, so a restart never loses it.
 
 Automated: `bash examples/event-breakers/test.sh` (also run by `make test-examples`; uses real sockets, free ports, no sleeps). Docs: [event breakers](../../docs/configuration.md#event-breakers), [use case](../../docs/use-cases.md#event-breakers-raw-streams-to-events), [getting started](../../docs/getting-started.md).
+
+## Run it yourself
+
+- The whole example, narrated (each step, request, response and metrics are printed): `bash examples/event-breakers/test.sh`. Its logs and outputs stay in `target/examples/event-breakers/`; `QUIET=1` prints one line.
+- Start the node alone and read its log and metrics: `scripts/tributary.sh start-data examples/event-breakers/config.yaml`, then `scripts/tributary.sh logs data-1` and `scripts/tributary.sh metrics data-1`. Send data as the script does (`tributary send-test --endpoint http://<otlp address from the log> --count 1000`). Stop with `scripts/tributary.sh stop all`.
+- All examples: `examples/test_all.sh` (`--list`, `--resume`). See [getting started](../../docs/getting-started.md).

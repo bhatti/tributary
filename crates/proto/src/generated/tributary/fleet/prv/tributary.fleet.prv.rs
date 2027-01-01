@@ -73,6 +73,219 @@ pub struct NodeRecord {
     #[prost(bool, tag="5")]
     pub revoked: bool,
 }
+/// UsageDimension says what one window row measures: adding a measure is a new kind.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UsageDimension {
+    /// kind is what is counted.
+    #[prost(enumeration="UsageKind", tag="1")]
+    pub kind: i32,
+    /// stage is the source or sink stage, for example source:web.
+    #[prost(string, tag="2")]
+    pub stage: ::prost::alloc::string::String,
+    /// reason is the drop reason; empty unless kind is DROPPED.
+    #[prost(string, tag="3")]
+    pub reason: ::prost::alloc::string::String,
+}
+/// UsageWindow is what one dimension counted during one closed window of one process run. The
+/// agent owns the window identity (epoch, window_start, dimension); nobody rewrites it.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UsageWindow {
+    /// epoch is a ULID created when the process started or its counters were reset; counters in a
+    /// window are deltas within one epoch, so a restart never mixes with the run before it.
+    #[prost(string, tag="1")]
+    pub epoch: ::prost::alloc::string::String,
+    /// window_start is the aligned start of the window (a multiple of window_seconds), in the
+    /// node's clock. Between 2020-01-01 and 2100-01-01; the control plane also refuses a start more
+    /// than a day after it received the report.
+    #[prost(message, optional, tag="2")]
+    pub window_start: ::core::option::Option<::prost_types::Timestamp>,
+    /// window_seconds is the window length; it divides a minute.
+    #[prost(uint32, tag="3")]
+    pub window_seconds: u32,
+    /// dimension is what was measured.
+    #[prost(message, optional, tag="4")]
+    pub dimension: ::core::option::Option<UsageDimension>,
+    /// events is the number of events counted in the window.
+    #[prost(uint64, tag="5")]
+    pub events: u64,
+    /// bytes is the number of bytes counted in the window (node encoding).
+    #[prost(uint64, tag="6")]
+    pub bytes: u64,
+}
+/// UsageReport is a batch of closed windows from one node, sent over the fleet actor.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct UsageReport {
+    /// report_id is a ULID for logs; the stored object's key comes from the content, so a resend
+    /// after a lost acknowledgement maps to the same object.
+    #[prost(string, tag="1")]
+    pub report_id: ::prost::alloc::string::String,
+    /// tenant is the tenant the node bills to; the control plane rejects a report for another one.
+    #[prost(string, tag="2")]
+    pub tenant: ::prost::alloc::string::String,
+    /// node_sent_at is the node's clock when it sent the report, to measure clock skew.
+    #[prost(message, optional, tag="3")]
+    pub node_sent_at: ::core::option::Option<::prost_types::Timestamp>,
+    /// windows are the closed windows, oldest first.
+    #[prost(message, repeated, tag="4")]
+    pub windows: ::prost::alloc::vec::Vec<UsageWindow>,
+}
+/// UsageRejection counts the windows refused for one reason.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UsageRejection {
+    /// reason is why they were refused.
+    #[prost(enumeration="UsageRejectReason", tag="1")]
+    pub reason: i32,
+    /// windows is how many.
+    #[prost(uint32, tag="2")]
+    pub windows: u32,
+}
+/// UsageAck answers a UsageReport after every accepted window is durable in the object store. The
+/// agent deletes its spooled copy of every window in the report, accepted or not: a refused window
+/// would be refused again.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct UsageAck {
+    /// report_id echoes the report.
+    #[prost(string, tag="1")]
+    pub report_id: ::prost::alloc::string::String,
+    /// stored is how many windows were written now.
+    #[prost(uint32, tag="2")]
+    pub stored: u32,
+    /// duplicate is how many windows were already stored (a resend).
+    #[prost(uint32, tag="3")]
+    pub duplicate: u32,
+    /// rejections counts the refused windows by reason.
+    #[prost(message, repeated, tag="4")]
+    pub rejections: ::prost::alloc::vec::Vec<UsageRejection>,
+}
+/// UsageObject is what the control plane stores: the windows of one report that fall in one hour,
+/// with the identity the control plane vouches for. window times are the node's and never changed;
+/// received_at is the control plane's own clock.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct UsageObject {
+    /// report_id is the report these windows arrived in.
+    #[prost(string, tag="1")]
+    pub report_id: ::prost::alloc::string::String,
+    /// node_id is the authenticated sender.
+    #[prost(string, tag="2")]
+    pub node_id: ::prost::alloc::string::String,
+    /// tenant is the tenant of the store the object lives in.
+    #[prost(string, tag="3")]
+    pub tenant: ::prost::alloc::string::String,
+    /// group is the primary group of the node when the report arrived (assigned by the control
+    /// plane, never claimed by the node); empty when no group selects the node.
+    #[prost(string, tag="4")]
+    pub group: ::prost::alloc::string::String,
+    /// received_at is the control plane's time of receipt.
+    #[prost(message, optional, tag="5")]
+    pub received_at: ::core::option::Option<::prost_types::Timestamp>,
+    /// node_sent_at is the node's time of sending.
+    #[prost(message, optional, tag="6")]
+    pub node_sent_at: ::core::option::Option<::prost_types::Timestamp>,
+    /// windows are the windows, oldest first, all in one hour.
+    #[prost(message, repeated, tag="7")]
+    pub windows: ::prost::alloc::vec::Vec<UsageWindow>,
+}
+/// UsageCursor is the cursor of a ListUsage page token (see PageToken): the row a page ended at.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UsageCursor {
+    /// group is the group of the last row.
+    #[prost(string, tag="2")]
+    pub group: ::prost::alloc::string::String,
+    /// node is the node of the last row.
+    #[prost(string, tag="3")]
+    pub node: ::prost::alloc::string::String,
+    /// stage is the stage of the last row.
+    #[prost(string, tag="4")]
+    pub stage: ::prost::alloc::string::String,
+    /// kind is the kind of the last row.
+    #[prost(enumeration="UsageKind", tag="5")]
+    pub kind: i32,
+    /// reason is the reason of the last row.
+    #[prost(string, tag="6")]
+    pub reason: ::prost::alloc::string::String,
+    /// time_ms is the time column of the last row (0 when not grouped by time).
+    #[prost(uint64, tag="7")]
+    pub time_ms: u64,
+}
+/// UsageKind is what a window counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum UsageKind {
+    /// USAGE_KIND_UNSPECIFIED is never sent.
+    UsageKindUnspecified = 0,
+    /// USAGE_KIND_SOURCE_RECEIVED counts events and bytes a source accepted.
+    UsageKindSourceReceived = 1,
+    /// USAGE_KIND_SINK_SENT counts events and bytes a sink delivered.
+    UsageKindSinkSent = 2,
+    /// USAGE_KIND_DROPPED counts events a stage discarded, by reason (no bytes).
+    UsageKindDropped = 3,
+    /// USAGE_KIND_DEAD_LETTERED counts events a sink gave up on and wrote to the dead-letter file.
+    UsageKindDeadLettered = 4,
+}
+impl UsageKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::UsageKindUnspecified => "USAGE_KIND_UNSPECIFIED",
+            Self::UsageKindSourceReceived => "USAGE_KIND_SOURCE_RECEIVED",
+            Self::UsageKindSinkSent => "USAGE_KIND_SINK_SENT",
+            Self::UsageKindDropped => "USAGE_KIND_DROPPED",
+            Self::UsageKindDeadLettered => "USAGE_KIND_DEAD_LETTERED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "USAGE_KIND_UNSPECIFIED" => Some(Self::UsageKindUnspecified),
+            "USAGE_KIND_SOURCE_RECEIVED" => Some(Self::UsageKindSourceReceived),
+            "USAGE_KIND_SINK_SENT" => Some(Self::UsageKindSinkSent),
+            "USAGE_KIND_DROPPED" => Some(Self::UsageKindDropped),
+            "USAGE_KIND_DEAD_LETTERED" => Some(Self::UsageKindDeadLettered),
+            _ => None,
+        }
+    }
+}
+/// UsageRejectReason says why windows were refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum UsageRejectReason {
+    /// USAGE_REJECT_REASON_UNSPECIFIED is never sent.
+    UsageRejectReasonUnspecified = 0,
+    /// USAGE_REJECT_REASON_TENANT_MISMATCH means the report names a tenant other than the node's.
+    UsageRejectReasonTenantMismatch = 1,
+    /// USAGE_REJECT_REASON_MISALIGNED means window_start is not a multiple of window_seconds.
+    UsageRejectReasonMisaligned = 2,
+    /// USAGE_REJECT_REASON_OUT_OF_RANGE means window_start is more than a day after the control
+    /// plane received the report (the lower bound is enforced by the message validation).
+    UsageRejectReasonOutOfRange = 3,
+}
+impl UsageRejectReason {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::UsageRejectReasonUnspecified => "USAGE_REJECT_REASON_UNSPECIFIED",
+            Self::UsageRejectReasonTenantMismatch => "USAGE_REJECT_REASON_TENANT_MISMATCH",
+            Self::UsageRejectReasonMisaligned => "USAGE_REJECT_REASON_MISALIGNED",
+            Self::UsageRejectReasonOutOfRange => "USAGE_REJECT_REASON_OUT_OF_RANGE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "USAGE_REJECT_REASON_UNSPECIFIED" => Some(Self::UsageRejectReasonUnspecified),
+            "USAGE_REJECT_REASON_TENANT_MISMATCH" => Some(Self::UsageRejectReasonTenantMismatch),
+            "USAGE_REJECT_REASON_MISALIGNED" => Some(Self::UsageRejectReasonMisaligned),
+            "USAGE_REJECT_REASON_OUT_OF_RANGE" => Some(Self::UsageRejectReasonOutOfRange),
+            _ => None,
+        }
+    }
+}
 // Messages between the control plane and agents. They are actor messages carried over
 // PlexSpaces node transport (tell/ask, including thin WebSocket nodes), so there is no separate
 // fleet gRPC service. node_id is the PlexSpaces node id.
@@ -350,7 +563,7 @@ pub struct FleetRequest {
     /// secret is the node's secret from enrollment (empty only for Enroll).
     #[prost(string, tag="11")]
     pub secret: ::prost::alloc::string::String,
-    #[prost(oneof="fleet_request::Body", tags="1, 2, 3, 4, 5")]
+    #[prost(oneof="fleet_request::Body", tags="1, 2, 3, 4, 5, 6")]
     pub body: ::core::option::Option<fleet_request::Body>,
 }
 /// Nested message and enum types in `FleetRequest`.
@@ -372,6 +585,9 @@ pub mod fleet_request {
         /// enroll redeems an enrollment token (the only request that carries no secret).
         #[prost(message, tag="5")]
         Enroll(super::Enroll),
+        /// usage delivers closed usage windows (at most 1000 per report, one report in flight).
+        #[prost(message, tag="6")]
+        Usage(super::UsageReport),
     }
 }
 /// Enroll redeems a one-time enrollment token.
@@ -391,7 +607,7 @@ pub struct Enrolled {
 /// FleetResponse is the control plane's reply to a FleetRequest; its arm matches the request.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct FleetResponse {
-    #[prost(oneof="fleet_response::Body", tags="1, 2, 3, 4, 5, 6")]
+    #[prost(oneof="fleet_response::Body", tags="1, 2, 3, 4, 5, 6, 7")]
     pub body: ::core::option::Option<fleet_response::Body>,
 }
 /// Nested message and enum types in `FleetResponse`.
@@ -416,6 +632,9 @@ pub mod fleet_response {
         /// enrolled answers an Enroll.
         #[prost(message, tag="6")]
         Enrolled(super::Enrolled),
+        /// usage answers a UsageReport once its windows are durable.
+        #[prost(message, tag="7")]
+        Usage(super::UsageAck),
     }
 }
 /// HelloAck carries the hash the node must put in its heartbeats.
@@ -626,6 +845,9 @@ pub enum FleetErrorCode {
     /// FLEET_ERROR_CODE_THROTTLED means the control plane is busy and shed this request without
     /// deciding it (nothing changed); retry after `retry_after` with jitter.
     FleetErrorCodeThrottled = 5,
+    /// FLEET_ERROR_CODE_TOO_LARGE means the request is bigger than the control plane reads; it was
+    /// refused without being decoded.
+    FleetErrorCodeTooLarge = 6,
 }
 impl FleetErrorCode {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -640,6 +862,7 @@ impl FleetErrorCode {
             Self::FleetErrorCodeUnavailable => "FLEET_ERROR_CODE_UNAVAILABLE",
             Self::FleetErrorCodeUnauthenticated => "FLEET_ERROR_CODE_UNAUTHENTICATED",
             Self::FleetErrorCodeThrottled => "FLEET_ERROR_CODE_THROTTLED",
+            Self::FleetErrorCodeTooLarge => "FLEET_ERROR_CODE_TOO_LARGE",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -651,6 +874,7 @@ impl FleetErrorCode {
             "FLEET_ERROR_CODE_UNAVAILABLE" => Some(Self::FleetErrorCodeUnavailable),
             "FLEET_ERROR_CODE_UNAUTHENTICATED" => Some(Self::FleetErrorCodeUnauthenticated),
             "FLEET_ERROR_CODE_THROTTLED" => Some(Self::FleetErrorCodeThrottled),
+            "FLEET_ERROR_CODE_TOO_LARGE" => Some(Self::FleetErrorCodeTooLarge),
             _ => None,
         }
     }
@@ -711,6 +935,25 @@ pub struct CatalogMarker {
     #[prost(string, tag="1")]
     pub changed: ::prost::alloc::string::String,
 }
+/// PageToken is the content of an opaque `page_token`: where the previous page ended and a
+/// fingerprint of the request, so a token only continues the request that made it (a token cannot
+/// be replayed with another filter, parent or order, and cannot reach another tenant's data).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct PageToken {
+    /// query_hash is the fingerprint of the method and of every request field except the paging ones.
+    #[prost(string, tag="1")]
+    pub query_hash: ::prost::alloc::string::String,
+    /// cursor is the position of the last item of the page, encoded by the method that made it.
+    #[prost(bytes="bytes", tag="2")]
+    pub cursor: ::prost::bytes::Bytes,
+}
+/// ListCursor is the cursor of a listing over stored resources: the id of the last item examined.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListCursor {
+    /// after is the id of the last item examined; the next page starts after it.
+    #[prost(string, tag="1")]
+    pub after: ::prost::alloc::string::String,
+}
 /// RolloutState is the scheduler's whole memory for one release. It is stored as a create-only
 /// versioned object, so any control-plane replica can take over from the last version.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -749,7 +992,8 @@ pub struct RolloutHeader {
     /// phase_started is when the current phase began (bake time is measured from it).
     #[prost(message, optional, tag="4")]
     pub phase_started: ::core::option::Option<::prost_types::Timestamp>,
-    /// shards is how many shards hold the node records; fixed when the rollout starts.
+    /// shards is how many shards hold the node records; sized to the fleet and fixed when the
+    /// rollout starts, so one rollout uses one count for its whole life.
     #[prost(uint32, tag="5")]
     pub shards: u32,
     /// counts holds each shard's tallies as of its last write, by shard number.
@@ -759,6 +1003,11 @@ pub struct RolloutHeader {
     /// holds it until the grant expires, an applied node until its healthy window has passed.
     #[prost(btree_map="string, uint64", tag="7")]
     pub slots: ::prost::alloc::collections::BTreeMap<::prost::alloc::string::String, u64>,
+    /// revision is the version of the group's log that this rollout is for. An etag is a digest, so
+    /// it cannot tell which of two rollouts is newer; the revision can: a check-in made from an older
+    /// revision than this one never replaces the header.
+    #[prost(uint64, tag="8")]
+    pub revision: u64,
 }
 /// RolloutShard holds the records of the nodes whose ids hash to one shard.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -772,6 +1021,12 @@ pub struct RolloutShard {
     /// counts tallies the nodes above, written with them so the two always agree.
     #[prost(message, optional, tag="3")]
     pub counts: ::core::option::Option<ShardCounts>,
+    /// revision is the header revision of the rollout the records belong to. The version is a digest,
+    /// so the same config rolled out again (with another between) matches it again; records of a
+    /// shard whose revision differs from the current header's are those of an earlier run and read
+    /// as empty.
+    #[prost(uint64, tag="4")]
+    pub revision: u64,
 }
 /// ShardCounts tallies the node records of one shard.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]

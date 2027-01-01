@@ -431,32 +431,30 @@ pipelines:
 
 ## Usage accounting
 
-**Problem.** Know how much data each source sends and each destination receives, per day or month, for capacity, chargeback or a license, without a separate ledger to run.
+**Problem.** Know how much data each tenant, group, node and source sent and each destination received, per minute, day or month, for capacity, chargeback or a license, including from nodes that were offline for a while.
 
-**Config.** Nothing: every node exports the counters. Load `deploy/observability/usage-rules.yaml` into your Prometheus-compatible ruler for rolling totals.
+**Config.** Nothing on a fleet agent (it keeps a ledger and sends 60-second windows to its leader). `usage: {windowSeconds: 2}` shortens the window for a demo.
 
 **Try it.**
 
 ```bash
-bash examples/usage-accounting/test.sh                                   # real node, two sinks, counters checked
-$B usage report --prometheus http://prometheus:9090 --period 7d          # against your Prometheus
+bash examples/usage-accounting/test.sh                      # leader + worker, kill the leader while sending, restart it
+tributary usage report --from now-1h --group-by window,stage    # against your leader (TRIBUTARY_ADMIN, TRIBUTARY_ADMIN_TOKEN)
 ```
 
 ```
-sources (data in)
-stage                                  events          bytes
-source:web                            1204331        812.4 MiB
-total                                 1204331        812.4 MiB
-sinks (data out)
-sink:archive                          1204331        810.9 MiB
-sink:alerts                             301020        204.1 MiB
+TIME                  STAGE       KIND      EVENTS      BYTES  WINDOWS  LATE
+2024-02-29T13:18:46Z  source:in   received     500   65.8 KiB        1     0
+2024-02-29T13:18:48Z  source:in   received     300   39.4 KiB        1     0   <- sent while the leader was down
+2024-02-29T13:18:58Z  source:in   received     200   26.2 KiB        1     0
+total                                         1000  131.4 KiB        3     0
 ```
 
-**Observe.** `tributary_bytes_received_total` at a source and `tributary_bytes_sent_total` at the sink that takes everything agree to within a few bytes per batch; a filtered sink is smaller; the events counters match what was sent. Drops are visible in `tributary_events_dropped_total{reason}`.
+**Observe.** The worker's `tributary_usage_windows_closed_total` rises while the leader is dead and `..._acked_total` stays; after the restart they meet and `tributary_usage_spool_age_seconds` falls to 0. The windows closed during the outage are stored under the minute they describe, none under the restart time, and the report's totals equal the events sent and the counters of the node.
 
-**Limits.** Bytes use the node's own encoding, not the original protocol's wire size; counters live in each node (Prometheus does the summing), so there is no per-tenant ledger inside tributary; the sample report above is illustrative, the command is tested against canned and local Prometheus-API answers, not a live Prometheus.
+**Limits.** Bytes use the node's own encoding, not the original protocol's wire size. A `kill -9` of a worker loses the window it was counting (at most one window). A range is at most 32 days per call; hourly rollups and a Parquet export are not built. The group of a window is the node's group when the leader received it.
 
-**Proof.** `examples/usage-accounting/test.sh`, e2e test `usage_bytes_are_counted_at_sources_and_sinks_with_the_same_measure`, unit tests of `usage report` in `apps/tributary/src/usage.rs`.
+**Proof.** `examples/usage-accounting/test.sh`; unit and property tests in `crates/kernel/src/usage.rs`; `crates/controlplane/src/usage.rs` (duplicates, tenant check, month boundary, skew, pagination); `crates/runtime/src/usage.rs` (disconnect, lost acknowledgement, leader restart, process restart, counter reset, overflow, reconciliation with the counters); e2e test `an_agent_reports_the_usage_it_counted_to_its_leader_over_the_fleet_actor`.
 
 ## Metrics from Prometheus targets
 

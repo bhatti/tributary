@@ -15,11 +15,11 @@ let_underscore_must_use = "deny"
 # PlexSpaces is the only dependency not on crates.io. It is declared once, here, pinned to a release
 # tag; cargo finds each crate by name inside the repository. Bump the tag in this one place.
 [workspace.dependencies]
-plexspaces-sdk = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.3", default-features = false, features = ["native", "grpc"] }
-plexspaces-node = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.3", default-features = false }
-plexspaces-actor = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.3" }
-plexspaces-services = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.3", default-features = false, features = ["sqlite-backend"] }
-plexspaces-proto = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.3" }
-plexspaces-channel = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.3", features = ["outbox", "sqlite-backend"] }
-plexspaces-common = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.3" }
-plexspaces-grpc-middleware = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.3" }
+plexspaces-sdk = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.6", default-features = false, features = ["native", "grpc"] }
+plexspaces-node = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.6", default-features = false }
+plexspaces-actor = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.6" }
+plexspaces-services = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.6", default-features = false, features = ["sqlite-backend"] }
+plexspaces-proto = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.6" }
+plexspaces-channel = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.6", features = ["outbox", "sqlite-backend"] }
+plexspaces-common = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.6" }
+plexspaces-grpc-middleware = { git = "https://github.com/bhatti/PlexSpaces", tag = "v0.3.6" }

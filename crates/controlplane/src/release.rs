@@ -17,7 +17,12 @@ use crate::catalog::{rollout_key, short};
 use crate::{Store, StoreError};
 
 pub(crate) fn release_key(group: &str, ulid: &str) -> String {
-    format!("releases/{group}/{ulid}")
+    format!("{}/{ulid}", releases_prefix(group))
+}
+
+/// The collection of the releases of a group (ULID names, oldest first).
+pub(crate) fn releases_prefix(group: &str) -> String {
+    format!("releases/{group}")
 }
 
 fn timestamp_of(ulid: &str) -> Option<prost_types::Timestamp> {

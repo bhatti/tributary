@@ -15,6 +15,24 @@ flowchart LR
     classDef bad fill:#d32f2f,stroke:#b71c1c,color:#ffffff,stroke-width:2px
 ```
 
+## 0. Watch it run (optional, recommended)
+
+Every example prints each step, the request and response, the metrics and where its logs are. To run the pieces yourself, in separate terminals, with `scripts/tributary.sh`:
+
+```bash
+scripts/tributary.sh build            # once
+scripts/tributary.sh start-leader     # terminal 1: the control node; prints its admin URL, metrics URL and log path
+scripts/tributary.sh apply-demo       # publishes a demo config for workers labelled role=edge
+scripts/tributary.sh start-worker     # a worker that enrolls and syncs its config from the leader
+scripts/tributary.sh send worker-1 1000   # send 1,000 test logs to it
+scripts/tributary.sh status           # what runs, with ports and log files
+scripts/tributary.sh logs worker-1    # follow a log
+scripts/tributary.sh metrics worker-1 # its counters
+scripts/tributary.sh stop all         # stop everything (clean removes target/run)
+```
+
+Run all examples with `examples/test_all.sh` (`QUIET=1` for one line each, `--resume` after a failure).
+
 ## 1. Build
 
 ```bash
@@ -93,6 +111,8 @@ tributary_events_received_total{stage="sink:file"} 200
 ```
 
 The rule at every stage is `received = sent + dropped + dead_lettered`; nothing disappears without a reason label. Add `otlpEndpoint: "http://collector:4317"` to `telemetry` to push the same series over OTLP too ([operations](operations.md#metrics-over-otlp)).
+
+To see where the time goes instead of raw counters, run `tributary top --endpoint 127.0.0.1:9464`: one row per stage with events/s, MiB/s, drops, queue, p50/p99 and how busy it is, the busiest marked `<-- bottleneck` ([Find the bottleneck](operations.md#find-the-bottleneck)).
 
 ## 6. Reload without a restart
 

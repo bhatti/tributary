@@ -11,11 +11,13 @@ use tributary_proto::fleet::v1::{
     ListConfigFragmentsRequest, ListConfigFragmentsResponse,
 };
 
-use super::{internal, page, store_status, timestamp, Admin};
+use super::{internal, store_status, timestamp, Admin};
+use crate::apierr::ApiError;
 use crate::catalog::{
-    fragment_versions, fragments, get_fragment, get_fragment_version, put_fragment,
+    fragment_key, fragment_versions_prefix, get_fragment, get_fragment_version, put_fragment,
     put_fragment_version, short,
 };
+use crate::listing::{self, Query, Terms};
 use crate::sha256_hex;
 
 use prost::Message;
@@ -24,7 +26,7 @@ const SERVICE: &str = "/tributary.fleet.v1.ConfigFragmentService";
 
 impl Admin {
     /// The id of the fragment named `name` (`{root}/configFragments/{id}`), after the tenant check.
-    fn fragment_id<'a>(&self, name: &'a str) -> Result<&'a str, Status> {
+    fn fragment_id<'a>(&self, name: &'a str) -> Result<&'a str, ApiError> {
         self.tenant(name)?;
         Ok(short(name))
     }
@@ -53,7 +55,7 @@ impl ConfigFragmentService for Admin {
             .await
             .map_err(internal)?
             .map(Response::new)
-            .ok_or_else(|| Status::not_found("unknown config fragment"))
+            .ok_or_else(|| ApiError::not_found(&req.name).into())
     }
 
     async fn list_config_fragments(
@@ -63,12 +65,35 @@ impl ConfigFragmentService for Admin {
         let req = request.into_inner();
         self.valid("tributary.fleet.v1.ListConfigFragmentsRequest", &req)?;
         self.tenant_root(&req.parent)?;
-        let all = fragments(&self.store).await.map_err(internal)?;
-        let (config_fragments, next_page_token) =
-            page(all, req.page_size, &req.page_token, |f| f.name.clone());
+        let terms = Terms::parse(&req.filter, |f| f == "display_name").map_err(ApiError::from)?;
+        let query = Query::new(
+            &[
+                "ListConfigFragments",
+                &req.parent,
+                &req.filter,
+                &req.order_by,
+            ],
+            req.page_size,
+            &req.page_token,
+        )?;
+        let terms = &terms;
+        let page = listing::scan(
+            &self.store,
+            "fragments",
+            &query,
+            move |id: String| async move {
+                let Some(f) = get_fragment(&self.store, &id).await.map_err(internal)? else {
+                    return Ok(None);
+                };
+                let keeps =
+                    terms.all(|field| (field == "display_name").then(|| f.display_name.clone()));
+                Ok(keeps.then_some(f))
+            },
+        )
+        .await?;
         Ok(Response::new(ListConfigFragmentsResponse {
-            config_fragments,
-            next_page_token,
+            config_fragments: page.items,
+            next_page_token: page.next_page_token,
         }))
     }
 
@@ -86,7 +111,7 @@ impl ConfigFragmentService for Admin {
             return Ok(Response::new(done));
         }
         if req.config_fragment_id.is_empty() {
-            return Err(Status::invalid_argument("config_fragment_id is required"));
+            return Err(ApiError::invalid("config_fragment_id").into());
         }
         let given = req.config_fragment.unwrap_or_default();
         let mut fragment = ConfigFragment {
@@ -101,7 +126,7 @@ impl ConfigFragmentService for Admin {
             .mutate(&caller, &m, &fragment.name.clone(), async {
                 put_fragment(&self.store, &fragment)
                     .await
-                    .map_err(|e| store_status(e, "this config fragment already exists"))?;
+                    .map_err(|e| store_status(e, &fragment.name))?;
                 Ok(fragment)
             })
             .await?;
@@ -130,12 +155,11 @@ impl ConfigFragmentService for Admin {
             .name
             .starts_with(&format!("{}/versions/", req.parent))
         {
-            return Err(Status::invalid_argument(
-                "the version name must be <parent>/versions/<ULID>",
-            ));
+            return Err(ApiError::invalid("fragment_version.name").into());
         }
+        // The error is the field only: a placeholder name is the caller's content.
         tributary_config::check_placeholders(&version)
-            .map_err(|e| Status::invalid_argument(e.to_string()))?;
+            .map_err(|_| ApiError::invalid("fragment_version.fragment"))?;
         version.sha256 = version_digest(&version);
         version.create_time = Some(timestamp(self.now()));
         let name = version.name.clone();
@@ -146,11 +170,11 @@ impl ConfigFragmentService for Admin {
                     .map_err(internal)?
                     .is_none()
                 {
-                    return Err(Status::not_found("unknown config fragment"));
+                    return Err(ApiError::not_found(&req.parent).into());
                 }
                 put_fragment_version(&self.store, &version)
                     .await
-                    .map_err(|e| store_status(e, "this version already exists"))?;
+                    .map_err(|e| store_status(e, &name))?;
                 Ok(version)
             })
             .await?;
@@ -170,7 +194,7 @@ impl ConfigFragmentService for Admin {
             .map_err(internal)?
             .filter(|v| v.name == req.name)
             .map(Response::new)
-            .ok_or_else(|| Status::not_found("unknown config fragment version"))
+            .ok_or_else(|| ApiError::not_found(&req.name).into())
     }
 
     async fn list_config_fragment_versions(
@@ -180,14 +204,42 @@ impl ConfigFragmentService for Admin {
         let req = request.into_inner();
         self.valid("tributary.fleet.v1.ListConfigFragmentVersionsRequest", &req)?;
         self.tenant(&req.parent)?;
-        let all = fragment_versions(&self.store, &req.parent)
-            .await
-            .map_err(internal)?;
-        let (fragment_versions, next_page_token) =
-            page(all, req.page_size, &req.page_token, |v| v.name.clone());
+        let terms = Terms::parse(&req.filter, |f| f == "sha256").map_err(ApiError::from)?;
+        let query = Query::new(
+            &[
+                "ListConfigFragmentVersions",
+                &req.parent,
+                &req.filter,
+                &req.order_by,
+            ],
+            req.page_size,
+            &req.page_token,
+        )?;
+        let prefix = fragment_versions_prefix(&req.parent);
+        let (terms, parent) = (&terms, req.parent.as_str());
+        let page = listing::scan(
+            &self.store,
+            &prefix,
+            &query,
+            move |ulid: String| async move {
+                let name = format!("{parent}/versions/{ulid}");
+                let Some(v) = self
+                    .store
+                    .latest::<ConfigFragmentVersion>(&fragment_key(&name))
+                    .await
+                    .map_err(internal)?
+                    .map(|(_, v)| v)
+                else {
+                    return Ok(None);
+                };
+                let keeps = terms.all(|f| (f == "sha256").then(|| v.sha256.clone()));
+                Ok(keeps.then_some(v))
+            },
+        )
+        .await?;
         Ok(Response::new(ListConfigFragmentVersionsResponse {
-            fragment_versions,
-            next_page_token,
+            fragment_versions: page.items,
+            next_page_token: page.next_page_token,
         }))
     }
 }

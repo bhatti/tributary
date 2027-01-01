@@ -46,6 +46,9 @@ K apply -k "$ROOT/deploy/k8s/overlays/kind" >/dev/null
 K wait --for=condition=complete job/s3-bucket --timeout=240s >/dev/null || fail "the bucket was not created"
 K rollout status deployment/tributary-control --timeout=240s >/dev/null || fail "control plane did not become ready"
 [ "$(K get deployment tributary-control -o jsonpath='{.status.readyReplicas}')" = 2 ] || fail "two control replicas expected"
+echo "inspect the cluster while this runs (KEEP_CLUSTER=1 keeps it afterwards):"
+echo "  kubectl --context $CTX logs deploy/tributary-control --tail 50 -f"
+echo "  kubectl --context $CTX port-forward deploy/tributary-control 9464:9464   # then: tributary top --endpoint 127.0.0.1:9464"
 
 # 3. a CLI on the host talks to the admin API (the node's port, node TLS) through a port-forward
 cargo build --quiet -p tributary --manifest-path "$ROOT/Cargo.toml"

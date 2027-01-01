@@ -21,11 +21,15 @@ use tributary_proto::fleet::v1::group_service_server::GroupServiceServer;
 use tributary_proto::fleet::v1::job_service_server::JobServiceServer;
 use tributary_proto::fleet::v1::node_service_server::NodeServiceServer;
 use tributary_proto::fleet::v1::software_release_service_server::SoftwareReleaseServiceServer;
+use tributary_proto::fleet::v1::usage_service_server::UsageServiceServer;
 use tributary_proto::google::longrunning::operations_server::OperationsServer;
 
 use crate::access::WithCaller;
 use crate::admin::Admin;
 use crate::rest;
+
+/// The largest request any admin service reads (gRPC and REST alike).
+pub const MAX_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 
 /// `plexspaces.security.v1.UserAccess`: any authenticated user.
 const MEMBER: i32 = 2;
@@ -134,18 +138,39 @@ fn operations_descriptors() -> Vec<u8> {
 pub fn extend(admin: Admin) -> impl Fn(NodeBuilder) -> NodeBuilder + Send + Sync + 'static {
     move |builder| {
         let (fleet, operations, routes) = (admin.clone(), admin.clone(), admin.clone());
+        let admission = admin.admission();
+        let (fleet_gate, operations_gate) = (admission.clone(), admission);
+        // Every service reads at most MAX_MESSAGE_BYTES per request: a bigger one is refused
+        // before it is decoded, and the caller gets a typed TooLarge error.
+        macro_rules! gated {
+            ($server:ident, $service:expr, $gate:expr) => {
+                WithCaller::new(
+                    $server::new($service).max_decoding_message_size(MAX_MESSAGE_BYTES),
+                    $gate.clone(),
+                )
+            };
+        }
         let builder = builder
             .with_grpc_service(tributary_proto::DESCRIPTOR_SET.to_vec(), move |m| {
-                m.service(WithCaller(NodeServiceServer::new(fleet.clone())))
-                    .service(WithCaller(EnrollmentTokenServiceServer::new(fleet.clone())))
-                    .service(WithCaller(SoftwareReleaseServiceServer::new(fleet.clone())))
-                    .service(WithCaller(JobServiceServer::new(fleet.clone())))
-                    .service(WithCaller(AuditServiceServer::new(fleet.clone())))
-                    .service(WithCaller(GroupServiceServer::new(fleet.clone())))
-                    .service(WithCaller(ConfigFragmentServiceServer::new(fleet)))
+                m.service(gated!(NodeServiceServer, fleet.clone(), fleet_gate))
+                    .service(gated!(
+                        EnrollmentTokenServiceServer,
+                        fleet.clone(),
+                        fleet_gate
+                    ))
+                    .service(gated!(
+                        SoftwareReleaseServiceServer,
+                        fleet.clone(),
+                        fleet_gate
+                    ))
+                    .service(gated!(JobServiceServer, fleet.clone(), fleet_gate))
+                    .service(gated!(AuditServiceServer, fleet.clone(), fleet_gate))
+                    .service(gated!(UsageServiceServer, fleet.clone(), fleet_gate))
+                    .service(gated!(GroupServiceServer, fleet.clone(), fleet_gate))
+                    .service(gated!(ConfigFragmentServiceServer, fleet, fleet_gate))
             })
             .with_grpc_service(operations_descriptors(), move |m| {
-                m.service(WithCaller(OperationsServer::new(operations)))
+                m.service(gated!(OperationsServer, operations, operations_gate))
             });
         rest::http_routes(routes)
             .into_iter()

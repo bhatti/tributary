@@ -599,6 +599,8 @@ message ReleaseActionRequest {
   ];
   // reason is recorded on the release.
   string reason = 2 [(buf.validate.field).string.max_len = 1024];
+  // request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID.
+  string request_id = 3 [(buf.validate.field).string.pattern = "^([0-9A-HJKMNP-TV-Z]{26})?$"];
 }
 
 // ListGroupsRequest is the request for ListGroups.
@@ -613,8 +615,18 @@ message ListGroupsRequest {
     gte: 0
     lte: 1000
   }];
-  // page_token continues a previous listing.
+  // page_token continues a previous listing; it is only valid with the same request.
   string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+  // filter keeps matching groups: terms `field = "value"` joined by AND, with field
+  // `software_version` (the desired software version).
+  string filter = 4 [(buf.validate.field).string.max_len = 512];
+  // order_by is empty or `name`: ascending by resource name (see ListNodesRequest).
+  string order_by = 5 [(buf.validate.field).string = {
+    in: [
+      "",
+      "name"
+    ]
+  }];
 }
 
 // ListGroupsResponse is the response for ListGroups.
@@ -637,8 +649,18 @@ message ListReleasesRequest {
     gte: 0
     lte: 1000
   }];
-  // page_token continues a previous listing.
+  // page_token continues a previous listing; it is only valid with the same request.
   string page_token = 3 [(buf.validate.field).string.max_len = 1024];
+  // filter keeps matching releases: terms `field = "value"` joined by AND, with field `state`
+  // (PENDING, CANARY, ROLLING, PAUSED, COMPLETED, ROLLED_BACK, FAILED).
+  string filter = 4 [(buf.validate.field).string.max_len = 512];
+  // order_by is empty or `name`: oldest first, since release ids are ULIDs (see ListNodesRequest).
+  string order_by = 5 [(buf.validate.field).string = {
+    in: [
+      "",
+      "name"
+    ]
+  }];
 }
 
 // ListReleasesResponse is the response for ListReleases.

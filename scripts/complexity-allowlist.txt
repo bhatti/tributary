@@ -1,0 +1,8 @@
+# Existing offenders of scripts/complexity-check.sh; each line: kind, key, one-line reason.
+# New code must not be added here: simplify it or split the file.
+cognitive apps/tributary/src/commands.rs::run the composition root: parses the platform, starts the node, wires signals, reload, fleet agent and shutdown in one flow
+cognitive crates/runtime/src/adapters/runtime.rs::RunningNode::reload_with_sinks one blue/green swap: builds the new generation, rebinds changed listeners, swaps, drains, with a rollback arm per step
+cognitive crates/runtime/src/connectors/mod.rs::serve one run of a connector: a match over every socket and protocol pair (http, syslog, stream, statsd, remote write) with its error arms
+cognitive crates/runtime/src/connectors/object.rs::run the object source poll loop: load the checkpoint, list, read, deliver, checkpoint and classify errors on each tick
+cognitive crates/runtime/src/usage.rs::UsageLedger::flush_reports one bounded delivery round of the usage spool: claim, send, ack, reject and drop accounting
+cognitive crates/runtime/tests/fleet.rs::swarm the large-fleet test: starts, enrolls and checks many agents in one scenario

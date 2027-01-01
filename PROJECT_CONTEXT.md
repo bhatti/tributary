@@ -10,7 +10,7 @@ Authoritative background for contributors and AI agents. Read at the start of a 
 |---|---|
 | What | Telemetry pipeline and fleet platform: receive logs, metrics and traces, transform, route and deliver them reliably; manage a fleet of such nodes |
 | Language | Rust 1.95, AGPL-3.0-or-later (SPDX header on every file) |
-| Runtime | Native PlexSpaces actors embedded in the process (no WASM); PlexSpaces pinned to release tag `v0.3.1` (root `Cargo.toml`) |
+| Runtime | Native PlexSpaces actors embedded in the process (no WASM); PlexSpaces pinned to release tag `v0.3.6` (root `Cargo.toml`) |
 | Motto | Proto-first, highly performant, 80-90% of the capability of a full-featured fleet platform using open standards, one unified simple design |
 
 Design constraints that follow from the goals: one binary with one config schema; actors as the only in-process IPC; standard telemetry for self-observability; composable config instead of inheritance; one blue/green mechanism for config changes and rollouts; per-node identity and short-lived credentials.

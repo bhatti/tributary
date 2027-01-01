@@ -3,19 +3,18 @@
 #
 # Dead-letter inspection and replay, real processes:
 #   an edge node whose upstream is down gives up on 50 events -> they land in the dead-letter file
-#   -> `dlq summary` counts them -> a healthy receiver starts -> `dlq replay` delivers them intact.
+#   -> dlq summary counts them -> a healthy receiver starts -> dlq replay delivers them intact.
 # Waits on conditions (bounded polling of a metric), never on fixed delays.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
-BUILD_LOG="$(cargo build --quiet -p tributary --manifest-path "$ROOT/Cargo.toml" 2>&1)" || { echo "$BUILD_LOG" >&2; echo "FAIL: build" >&2; exit 1; }
-BIN="$TARGET/debug/tributary"
-WORK="$(mktemp -d)"
+. "$HERE/../lib.sh"
+build_binary
+ex_begin dlq "Dead-letter inspection and replay: an edge node whose upstream is down gives up on 50 events after 2 attempts, they land in the dead-letter file, dlq summary counts them, a healthy receiver starts, dlq replay delivers them intact."
 PIDS=""
-trap 'rm -rf "$WORK"; for p in $PIDS; do kill -9 "$p" 2>/dev/null || true; done' EXIT
-fail() { echo "FAIL: $*" >&2; exit 1; }
+trap 'for p in $PIDS; do kill -9 "$p" 2>/dev/null || true; done' EXIT
 N=50
 
 DEAD="127.0.0.1:$(python3 -I -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')"
@@ -59,21 +58,43 @@ start() { # start NAME CONFIG -> NAME_PID NAME_OTLP NAME_METRICS
 }
 metric() { curl -fsS "http://$1/metrics" | grep "^$2" | grep "$3" | awk '{print int($NF)}' | head -1; }
 
+step "start the edge: its only sink points at $DEAD, where nothing listens; 2 attempts, then dead letter"
+show_cmd "tributary run --config $WORK/edge.yaml"
 start edge "$WORK/edge.yaml"
+note "edge OTLP $edge_OTLP, metrics http://$edge_METRICS/metrics, log $WORK/edge.err"
+metrics_table "http://$edge_METRICS/metrics" 'events_(received|sent|dropped|dead_lettered)_total'
+step "send $N events to the edge"
+show_cmd "tributary send-test --endpoint http://$edge_OTLP --count $N --batch 10"
+T0="$(now)"
 "$BIN" send-test --endpoint "http://$edge_OTLP" --count $N --batch 10 --service demo | grep -q "sent $N" || fail "send-test"
 gave_up() { [ "$(metric "$edge_METRICS" tributary_events_dead_lettered_total 'stage="sink:up"' || true)" = "$N" ]; }
 for _ in $(seq 1 20000); do gave_up && break; done
 gave_up || fail "events were not dead-lettered"
+T1="$(now)"
+step "the edge gave up: read its metrics"
+metrics_table "http://$edge_METRICS/metrics" 'events_(received|sent|dropped|dead_lettered)_total'
+rate_line "events dead-lettered" $N "$(python3 -I -c "print(max($T1-$T0,0.001))")"
+note "errors: all $N events failed delivery and are in $WORK/dead.ndjson, none lost"
 kill -TERM "$edge_PID"; wait "$edge_PID" || fail "edge unclean exit"
 
+step "inspect the dead-letter file"
+show_cmd "tributary dlq summary $WORK/dead.ndjson"
 SUMMARY="$("$BIN" dlq summary "$WORK/dead.ndjson")"
+note "$SUMMARY"
 echo "$SUMMARY" | grep -q "^$N dead-lettered events" || fail "summary: $SUMMARY"
 echo "$SUMMARY" | grep -q "sink:up" || fail "summary does not name the stage"
 
+step "start a healthy receiver and replay the dead letters into it"
 start center "$WORK/center.yaml"
-"$BIN" dlq replay "$WORK/dead.ndjson" --endpoint "http://$center_OTLP" --batch 20 | grep -q "replayed $N of $N" || fail "replay"
+note "receiver OTLP $center_OTLP, metrics http://$center_METRICS/metrics"
+show_cmd "tributary dlq replay $WORK/dead.ndjson --endpoint http://$center_OTLP --batch 20"
+"$BIN" dlq replay "$WORK/dead.ndjson" --endpoint "http://$center_OTLP" --batch 20 | tee "$WORK/replay.out" | grep -q "replayed $N of $N" || fail "replay"
+note "$(cat "$WORK/replay.out")"
+metrics_table "http://$center_METRICS/metrics" 'events_(received|sent|dropped)_total'
 kill -TERM "$center_PID"; wait "$center_PID" || fail "center unclean exit"
 
+step "check the replayed events are intact (the edge's transform and resource survived)"
+head -1 "$WORK/out.ndjson" | show_json
 python3 -I - "$WORK/out.ndjson" "$N" <<'PY' || fail "replayed content"
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1])]
@@ -82,4 +103,4 @@ assert all(r["attributes"]["checked"] is True for r in rows), "the edge's transf
 assert all(r["resource"]["service.name"] == "demo" for r in rows)
 assert sorted(r["severity_number"] for r in rows)[0] == 5
 PY
-echo "PASS dlq: $N events dead-lettered, summarised, and replayed intact"
+pass "$N events dead-lettered, summarised, and replayed intact"

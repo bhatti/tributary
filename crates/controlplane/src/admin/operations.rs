@@ -8,7 +8,7 @@
 use crate::access::caller_of;
 use prost::Message;
 use tonic::{Request, Response, Status};
-use tributary_proto::fleet::v1::{Job, JobState, ListJobResultsResponse};
+use tributary_proto::fleet::v1::{Job, JobState};
 use tributary_proto::google::longrunning::operations_server::Operations;
 use tributary_proto::google::longrunning::{
     operation, CancelOperationRequest, DeleteOperationRequest, GetOperationRequest,
@@ -16,8 +16,10 @@ use tributary_proto::google::longrunning::{
 };
 use tributary_proto::google::rpc::Status as RpcStatus;
 
-use super::{internal, page, Admin};
+use super::{internal, Admin};
+use crate::apierr::ApiError;
 use crate::jobs;
+use crate::listing::{self, Query};
 
 const SERVICE: &str = "/google.longrunning.Operations";
 /// `google.rpc.Code` values used for terminal failures.
@@ -54,15 +56,11 @@ async fn operation_of(admin: &Admin, job: Job) -> Result<Operation, Status> {
             &format!("the job failed on {} nodes", job.failed),
         )),
         JobState::JobStateCompleted => {
-            let results = jobs::results(&admin.store, jobs::id_of(&job.name))
-                .await
-                .map_err(internal)?;
+            // The first page of results; the page token reads the rest through ListJobResults.
+            let results = admin.result_page(&job.name, "", "", 0, "").await?;
             Some(operation::Result::Response(any(
                 "tributary.fleet.v1.ListJobResultsResponse",
-                &ListJobResultsResponse {
-                    results,
-                    next_page_token: String::new(),
-                },
+                &results,
             )))
         }
     };
@@ -82,7 +80,7 @@ fn job_id(admin: &Admin, name: &str) -> Result<String, Status> {
         .and_then(|r| r.strip_prefix("/jobs/"))
         .filter(|id| ulid::Ulid::from_string(id).is_ok());
     rest.map(str::to_owned)
-        .ok_or_else(|| Status::invalid_argument("not an operation name"))
+        .ok_or_else(|| Status::from(ApiError::invalid("name")))
 }
 
 #[tonic::async_trait]
@@ -94,23 +92,30 @@ impl Operations for Admin {
         let req = request.into_inner();
         self.tenant(&req.name)?;
         if !req.filter.is_empty() {
-            return Err(Status::invalid_argument("filters are not supported"));
+            return Err(ApiError::invalid("filter").into());
         }
         if !(0..=1000).contains(&req.page_size) {
-            return Err(Status::invalid_argument("page_size must be 0 to 1000"));
+            return Err(ApiError::invalid("page_size").into());
         }
-        let all = jobs::list(&self.store, self.now())
-            .await
-            .map_err(internal)?;
-        let (page_jobs, next_page_token) =
-            page(all, req.page_size, &req.page_token, |j| j.name.clone());
-        let mut operations = Vec::with_capacity(page_jobs.len());
-        for j in page_jobs {
-            operations.push(operation_of(self, j).await?);
-        }
+        let query = Query::new(
+            &["ListOperations", &req.name],
+            req.page_size,
+            &req.page_token,
+        )?;
+        let now = self.now();
+        let page = listing::scan(&self.store, "jobs", &query, move |id: String| async move {
+            let Some(job) = jobs::summary(&self.store, &id, now)
+                .await
+                .map_err(internal)?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(operation_of(self, job).await?))
+        })
+        .await?;
         Ok(Response::new(ListOperationsResponse {
-            operations,
-            next_page_token,
+            operations: page.items,
+            next_page_token: page.next_page_token,
             unreachable: Vec::new(),
         }))
     }
@@ -124,7 +129,7 @@ impl Operations for Admin {
         let job = jobs::get(&self.store, &id, self.now())
             .await
             .map_err(internal)?
-            .ok_or_else(|| Status::not_found("unknown operation"))?;
+            .ok_or_else(|| ApiError::not_found(&req.name))?;
         Ok(Response::new(operation_of(self, job).await?))
     }
 
@@ -150,7 +155,7 @@ impl Operations for Admin {
                 .await
                 .map_err(internal)?
                 .map(|_| ())
-                .ok_or_else(|| Status::not_found("unknown operation"))
+                .ok_or_else(|| ApiError::not_found(&req.name).into())
         })
         .await
     }
@@ -166,6 +171,7 @@ impl Operations for Admin {
 #[cfg(test)]
 mod tests {
     use tributary_proto::fleet::v1::job::Spec;
+    use tributary_proto::fleet::v1::ListJobResultsResponse;
 
     use super::super::tests::{fixture, user, with};
     use super::*;

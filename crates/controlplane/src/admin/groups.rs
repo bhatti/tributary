@@ -17,11 +17,13 @@ use tributary_proto::fleet::v1::{
     ReleaseState, ResolvedConfig, UpdateGroupRequest,
 };
 
-use super::{internal, page, store_status, Admin};
+use super::{internal, store_status, Admin};
+use crate::apierr::ApiError;
 use crate::catalog::{
     get_fragment_version, get_group, get_resolved, get_software, groups, pinned_versions,
     put_group, rollout_key, short,
 };
+use crate::listing::{self, Query, Terms};
 use crate::{release, sha256_hex};
 
 const SERVICE: &str = "/tributary.fleet.v1.GroupService";
@@ -82,7 +84,7 @@ impl Admin {
             .strip_prefix(self.store.root())
             .and_then(|r| r.strip_prefix("/groups/"))
             .and_then(|r| r.split_once("/releases/"))
-            .ok_or_else(|| Status::not_found("unknown release"))?;
+            .ok_or_else(|| ApiError::not_found(name))?;
         Ok(rest)
     }
 
@@ -90,7 +92,7 @@ impl Admin {
         get_group(&self.store, id)
             .await
             .map_err(internal)?
-            .ok_or_else(|| Status::not_found("unknown group"))
+            .ok_or_else(|| ApiError::not_found(format!("{}/groups/{id}", self.store.root())).into())
     }
 
     /// Everything a group pins must exist, so a typo is refused now and not when a node composes.
@@ -100,10 +102,11 @@ impl Admin {
                 .await
                 .map_err(internal)?;
             if found.is_none_or(|v| v.name != r.fragment_version) {
-                return Err(Status::failed_precondition(format!(
-                    "config fragment version '{}' does not exist",
-                    r.fragment_version
-                )));
+                return Err(ApiError::state(
+                    &r.fragment_version,
+                    "a config fragment version the group pins does not exist",
+                )
+                .into());
             }
         }
         let version = &group.desired_software_version;
@@ -113,9 +116,11 @@ impl Admin {
                 .map_err(internal)?
                 .is_none()
         {
-            return Err(Status::failed_precondition(format!(
-                "software version '{version}' is not registered"
-            )));
+            return Err(ApiError::state(
+                format!("{}/softwareReleases/{version}", self.store.root()),
+                "the software version the group names is not registered",
+            )
+            .into());
         }
         Ok(())
     }
@@ -127,7 +132,7 @@ impl Admin {
         let r = release::get(&self.store, gid, ulid)
             .await
             .map_err(internal)?
-            .ok_or_else(|| Status::not_found("unknown release"))?;
+            .ok_or_else(|| ApiError::not_found(name))?;
         Ok((group, ulid.to_owned(), r))
     }
 }
@@ -160,16 +165,34 @@ impl GroupService for Admin {
         let req = request.into_inner();
         self.valid("tributary.fleet.v1.ListGroupsRequest", &req)?;
         self.tenant_root(&req.parent)?;
-        let all = groups(&self.store).await.map_err(internal)?;
-        let (shown, next_page_token) =
-            page(all, req.page_size, &req.page_token, |g| g.name.clone());
-        let mut out = Vec::with_capacity(shown.len());
-        for g in shown {
-            out.push(self.present_group(g).await?);
-        }
+        let terms =
+            Terms::parse(&req.filter, |f| f == "software_version").map_err(ApiError::from)?;
+        let query = Query::new(
+            &["ListGroups", &req.parent, &req.filter, &req.order_by],
+            req.page_size,
+            &req.page_token,
+        )?;
+        let terms = &terms;
+        let page = listing::scan(
+            &self.store,
+            "groups",
+            &query,
+            move |id: String| async move {
+                let Some(g) = get_group(&self.store, &id).await.map_err(internal)? else {
+                    return Ok(None);
+                };
+                let keeps = terms
+                    .all(|f| (f == "software_version").then(|| g.desired_software_version.clone()));
+                if !keeps {
+                    return Ok(None);
+                }
+                Ok(Some(self.present_group(g).await?))
+            },
+        )
+        .await?;
         Ok(Response::new(ListGroupsResponse {
-            groups: out,
-            next_page_token,
+            groups: page.items,
+            next_page_token: page.next_page_token,
         }))
     }
 
@@ -187,7 +210,7 @@ impl GroupService for Admin {
             return Ok(Response::new(done));
         }
         if req.group_id.is_empty() {
-            return Err(Status::invalid_argument("group_id is required"));
+            return Err(ApiError::invalid("group_id").into());
         }
         let mut group = client_fields(req.group.unwrap_or_default());
         group.name = format!("{}/groups/{}", req.parent, req.group_id);
@@ -199,11 +222,11 @@ impl GroupService for Admin {
                     .map_err(internal)?
                     .is_some()
                 {
-                    return Err(Status::already_exists("this group already exists"));
+                    return Err(ApiError::exists(&group.name).into());
                 }
                 put_group(&self.store, &group)
                     .await
-                    .map_err(|e| store_status(e, "this group already exists"))?;
+                    .map_err(|e| store_status(e, &group.name))?;
                 let stored = self.group_named(&req.group_id).await?;
                 self.present_group(stored).await
             })
@@ -230,16 +253,12 @@ impl GroupService for Admin {
             Some(mask) if !mask.paths.is_empty() => mask.paths,
             Some(_) | None => MUTABLE.iter().map(|p| (*p).to_owned()).collect(),
         };
-        if let Some(bad) = paths.iter().find(|p| !MUTABLE.contains(&p.as_str())) {
-            return Err(Status::invalid_argument(format!(
-                "'{bad}' cannot be updated"
-            )));
+        if paths.iter().any(|p| !MUTABLE.contains(&p.as_str())) {
+            return Err(ApiError::invalid("update_mask").into());
         }
         let mut group = self.group_named(short(&given.name)).await?;
         if !given.etag.is_empty() && given.etag != group.etag {
-            return Err(Status::aborted(
-                "the group changed since it was read; read it again",
-            ));
+            return Err(ApiError::changed(&group.name).into());
         }
         for p in &paths {
             match p.as_str() {
@@ -250,7 +269,7 @@ impl GroupService for Admin {
                     group.desired_software_version = given.desired_software_version.clone()
                 }
                 "rollout" => group.rollout = given.rollout.clone(),
-                _ => return Err(Status::invalid_argument(format!("'{p}' cannot be updated"))),
+                _ => return Err(ApiError::invalid("update_mask").into()),
             }
         }
         self.check_refs(&group).await?;
@@ -259,7 +278,7 @@ impl GroupService for Admin {
             .mutate(&caller, &m, &group.name.clone(), async {
                 put_group(&self.store, &group)
                     .await
-                    .map_err(|e| store_status(e, "the group changed; try again"))?;
+                    .map_err(|e| store_status(e, &group.name))?;
                 let stored = self.group_named(&id).await?;
                 self.present_group(stored).await
             })
@@ -335,18 +354,42 @@ impl GroupService for Admin {
         self.valid("tributary.fleet.v1.ListReleasesRequest", &req)?;
         self.tenant(&req.parent)?;
         let group = self.group_named(short(&req.parent)).await?;
-        let all = release::list(&self.store, short(&req.parent))
-            .await
-            .map_err(internal)?;
-        let (shown, next_page_token) =
-            page(all, req.page_size, &req.page_token, |(_, r)| r.name.clone());
-        let mut releases = Vec::with_capacity(shown.len());
-        for (ulid, r) in shown {
-            releases.push(self.present_release(&group, &ulid, r).await?);
-        }
+        let terms = Terms::parse(&req.filter, |f| f == "state").map_err(ApiError::from)?;
+        let query = Query::new(
+            &["ListReleases", &req.parent, &req.filter, &req.order_by],
+            req.page_size,
+            &req.page_token,
+        )?;
+        let prefix = release::releases_prefix(short(&req.parent));
+        let (terms, group, parent) = (&terms, &group, req.parent.as_str());
+        let page = listing::scan(
+            &self.store,
+            &prefix,
+            &query,
+            move |ulid: String| async move {
+                let Some(r) = release::get(&self.store, short(parent), &ulid)
+                    .await
+                    .map_err(internal)?
+                else {
+                    return Ok(None);
+                };
+                let shown = self.present_release(group, &ulid, r).await?;
+                let keeps = terms.all(|f| {
+                    (f == "state").then(|| {
+                        ReleaseState::try_from(shown.state)
+                            .unwrap_or(ReleaseState::ReleaseStateUnspecified)
+                            .as_str_name()
+                            .trim_start_matches("RELEASE_STATE_")
+                            .to_owned()
+                    })
+                });
+                Ok(keeps.then_some(shown))
+            },
+        )
+        .await?;
         Ok(Response::new(ListReleasesResponse {
-            releases,
-            next_page_token,
+            releases: page.items,
+            next_page_token: page.next_page_token,
         }))
     }
 
@@ -368,11 +411,13 @@ impl GroupService for Admin {
         if !self.is_current(&group, &ulid).await?
             || !pausable.iter().any(|s| *s as i32 == shown.state)
         {
-            return Err(Status::failed_precondition(
+            return Err(ApiError::state(
+                &req.name,
                 "only the group's current release, while it is rolling out, can be paused",
-            ));
+            )
+            .into());
         }
-        self.mutate(&caller, &m, &req.name.clone(), async {
+        self.idempotent(&caller, &m, &req.name, &req.request_id, async {
             self.settle(&group, &ulid, ReleaseState::ReleaseStatePaused, &req.reason)
                 .await
         })
@@ -389,9 +434,9 @@ impl GroupService for Admin {
         self.valid("tributary.fleet.v1.ReleaseActionRequest", &req)?;
         let (group, ulid, r) = self.release_named(&req.name).await?;
         if r.state != ReleaseState::ReleaseStatePaused as i32 {
-            return Err(Status::failed_precondition("the release is not paused"));
+            return Err(ApiError::state(&req.name, "the release is not paused").into());
         }
-        self.mutate(&caller, &m, &req.name.clone(), async {
+        self.idempotent(&caller, &m, &req.name, &req.request_id, async {
             self.settle(&group, &ulid, ReleaseState::ReleaseStatePending, "")
                 .await
         })
@@ -408,9 +453,11 @@ impl GroupService for Admin {
         self.valid("tributary.fleet.v1.ReleaseActionRequest", &req)?;
         let (group, ulid, r) = self.release_named(&req.name).await?;
         if !self.is_current(&group, &ulid).await? {
-            return Err(Status::failed_precondition(
+            return Err(ApiError::state(
+                &req.name,
                 "only the group's current release can be rolled back",
-            ));
+            )
+            .into());
         }
         let previous = release::list(&self.store, short(&group.name))
             .await
@@ -418,8 +465,8 @@ impl GroupService for Admin {
             .into_iter()
             .find(|(_, p)| p.name == r.previous)
             .map(|(_, p)| p)
-            .ok_or_else(|| Status::failed_precondition("the release has no previous release"))?;
-        self.mutate(&caller, &m, &req.name.clone(), async {
+            .ok_or_else(|| ApiError::state(&req.name, "the release has no previous release"))?;
+        self.idempotent(&caller, &m, &req.name, &req.request_id, async {
             let mut restored = group.clone();
             restored.fragments = previous.fragments;
             restored.desired_software_version = previous.software_version;
@@ -427,7 +474,7 @@ impl GroupService for Admin {
             self.check_refs(&restored).await?;
             put_group(&self.store, &restored)
                 .await
-                .map_err(|e| store_status(e, "the group changed; try again"))?;
+                .map_err(|e| store_status(e, &group.name))?;
             let reason = if req.reason.is_empty() {
                 "rolled back"
             } else {
@@ -451,7 +498,7 @@ impl GroupService for Admin {
             .map_err(internal)?
             .filter(|r| r.name == req.name)
             .map(Response::new)
-            .ok_or_else(|| Status::not_found("unknown resolved config"))
+            .ok_or_else(|| ApiError::not_found(&req.name).into())
     }
 }
 
@@ -474,7 +521,7 @@ impl Admin {
         let r = release::set_state(&self.store, short(&group.name), ulid, state, reason)
             .await
             .map_err(internal)?
-            .ok_or_else(|| Status::not_found("unknown release"))?;
+            .ok_or_else(|| ApiError::not_found(format!("{}/releases/{ulid}", group.name)))?;
         self.present_release(group, ulid, r).await
     }
 }

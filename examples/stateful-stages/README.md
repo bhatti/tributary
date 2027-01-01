@@ -24,3 +24,9 @@ kill -TERM %1
 Edit `teams.csv` and send `SIGHUP` (`kill -HUP %1`) to see a new table go live through the blue/green reload; a missing or malformed table makes the reload refuse and the old table keeps serving.
 
 Automated: `bash examples/stateful-stages/test.sh` (also run by `make test-examples`). Docs: [stateful stages](../../docs/configuration.md#stateful-stages-sample-suppress-lookup), [use case](../../docs/use-cases.md#sample-suppress-and-enrich).
+
+## Run it yourself
+
+- The whole example, narrated (each step, request, response and metrics are printed): `bash examples/stateful-stages/test.sh`. Its logs and outputs stay in `target/examples/stateful-stages/`; `QUIET=1` prints one line.
+- Start the node alone and read its log and metrics: `scripts/tributary.sh start-data examples/stateful-stages/config.yaml`, then `scripts/tributary.sh logs data-1` and `scripts/tributary.sh metrics data-1`. Send data as the script does (`tributary send-test --endpoint http://<otlp address from the log> --count 1000`). Stop with `scripts/tributary.sh stop all`.
+- All examples: `examples/test_all.sh` (`--list`, `--resume`). See [getting started](../../docs/getting-started.md).

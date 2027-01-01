@@ -18,3 +18,9 @@ The script starts a stand-in receiver (python stdlib), sends one log and one Sta
 - Log-only formats refuse metrics and metric-only formats refuse logs (dead-lettered with a reason).
 
 Headers can carry secrets: keep tokens out of committed files. See [configuration](../../docs/configuration.md), [use cases](../../docs/use-cases.md) and [operations](../../docs/operations.md).
+
+## Run it yourself
+
+- The whole example, narrated (each step, request, response and metrics are printed): `bash examples/http-sink/test.sh`. Its logs and outputs stay in `target/examples/http-sink/`; `QUIET=1` prints one line.
+- Start the node alone and read its log and metrics: `scripts/tributary.sh start-data examples/http-sink/config.yaml`, then `scripts/tributary.sh logs data-1` and `scripts/tributary.sh metrics data-1`. Send data as the script does (`tributary send-test --endpoint http://<otlp address from the log> --count 1000`). Stop with `scripts/tributary.sh stop all`.
+- All examples: `examples/test_all.sh` (`--list`, `--resume`). See [getting started](../../docs/getting-started.md).

@@ -35,16 +35,24 @@ use plexspaces_sdk::RequestContext;
 use prost::Message as _;
 use tributary_controlplane::identity::IdentityError;
 use tributary_controlplane::{sha256_hex, Leader, LeaderError};
+use tributary_kernel::backoff_ceiling;
 use tributary_proto::config::v1::{Capability, NodeConfig};
 use tributary_proto::fleet::prv::{
     fleet_request, fleet_response, task, ApplyResult, ApplyStatus, ConfigOffer, ConfigState,
     Enroll, Enrolled, FleetError, FleetErrorCode, FleetRequest, FleetResponse, HealthState,
     Heartbeat, HeartbeatReply, Hello, HelloAck, NodeHealth, SoftwareOffer, Task, TaskKind,
-    TaskOutcome, TaskRequest, TaskResult, TaskResultAck,
+    TaskOutcome, TaskRequest, TaskResult, TaskResultAck, UsageAck, UsageReport,
 };
 
+use super::fleet_metrics::{
+    code_label, software_result_label, task_result_label, zero_agent_series, RoundResult,
+};
 use super::runtime::RunningNode;
 use super::software::{SoftwareStore, StartOutcome, VERSION};
+use crate::telemetry::MetricsHandle;
+use crate::usage::{
+    spool_bound, totals_from, window_seconds, LedgerError, ReportSink, UsageLedger,
+};
 
 /// Actor name of the control-plane fleet endpoint.
 pub(crate) const CONTROL_ACTOR: &str = "fleet-control";
@@ -97,17 +105,51 @@ impl Done {
     }
 }
 
+/// The largest fleet request the leader decodes; a node report is far smaller.
+pub const MAX_REQUEST_BYTES: usize = 1 << 20;
+
+use fleet_response::Body as Res;
+
 impl ControlActor {
     async fn serve(&self, req: FleetRequest) -> FleetResponse {
         use fleet_request::Body as Req;
-        use fleet_response::Body as Res;
         let refuse = |code: FleetErrorCode, detail: String| {
-            metrics::counter!("tributary_fleet_refused_total", "code" => format!("{code:?}"))
+            metrics::counter!("tributary_fleet_refused_total", "code" => code_label(code))
                 .increment(1);
             Res::Error(FleetError {
                 code: code as i32,
                 detail,
                 retry_after: None,
+            })
+        };
+        // The text a node sees is fixed: store paths and decode details stay in the leader's log.
+        let unavailable = |e: &dyn std::fmt::Display| {
+            tracing::warn!(error = %e, "fleet request failed");
+            refuse(
+                FleetErrorCode::FleetErrorCodeUnavailable,
+                "control plane unavailable".into(),
+            )
+        };
+        let invalid = |e: &dyn std::fmt::Display| {
+            tracing::debug!(error = %e, "fleet request invalid");
+            refuse(
+                FleetErrorCode::FleetErrorCodeInvalid,
+                "invalid request".into(),
+            )
+        };
+        let throttled = |detail: &str, retry_after: Duration| {
+            metrics::counter!(
+                "tributary_fleet_refused_total",
+                "code" => code_label(FleetErrorCode::FleetErrorCodeThrottled)
+            )
+            .increment(1);
+            Res::Error(FleetError {
+                code: FleetErrorCode::FleetErrorCodeThrottled as i32,
+                detail: detail.into(),
+                retry_after: Some(prost_types::Duration {
+                    seconds: retry_after.as_secs() as i64,
+                    nanos: retry_after.subsec_nanos() as i32,
+                }),
             })
         };
         let unauthenticated = || {
@@ -135,26 +177,21 @@ impl ControlActor {
             let res = match self.leader.enroll(&e.token, &node_id, now).await {
                 Ok(node_secret) => Res::Enrolled(Enrolled { node_secret }),
                 Err(IdentityError::Refused) => unauthenticated(),
-                Err(e) => refuse(FleetErrorCode::FleetErrorCodeUnavailable, e.to_string()),
+                Err(e) => unavailable(&e),
             };
             return reply(res);
         }
         let labels = match self.leader.authenticate(&node_id, &secret, now).await {
             Ok(l) => l,
             Err(IdentityError::Refused) => return reply(unauthenticated()),
-            Err(e) => {
-                return reply(refuse(
-                    FleetErrorCode::FleetErrorCodeUnavailable,
-                    e.to_string(),
-                ))
-            }
+            Err(e) => return reply(unavailable(&e)),
         };
         // The id in the body must be the authenticated sender's, so one node cannot act as another.
         let claimed = match &body {
             Req::Hello(h) => &h.node_id,
             Req::Heartbeat(h) => &h.node_id,
             Req::TaskRequest(t) => &t.node_id,
-            Req::TaskResult(_) | Req::Enroll(_) => &node_id,
+            Req::TaskResult(_) | Req::Usage(_) | Req::Enroll(_) => &node_id,
         };
         if *claimed != node_id {
             return reply(refuse(
@@ -166,7 +203,7 @@ impl ControlActor {
             Req::Enroll(_) => unauthenticated(),
             Req::Hello(h) => match self.leader.hello(&h.encode_to_vec(), labels) {
                 Ok(hello_hash) => Res::Hello(HelloAck { hello_hash }),
-                Err(e) => refuse(FleetErrorCode::FleetErrorCodeInvalid, e.to_string()),
+                Err(e) => invalid(&e),
             },
             Req::Heartbeat(hb) => match self.leader.heartbeat(&hb, now).await {
                 Ok(r) => {
@@ -174,25 +211,35 @@ impl ControlActor {
                     Res::Heartbeat(r)
                 }
                 Err(LeaderError::Throttled { retry_after }) => {
-                    metrics::counter!("tributary_fleet_refused_total", "code" => "Throttled")
-                        .increment(1);
-                    Res::Error(FleetError {
-                        code: FleetErrorCode::FleetErrorCodeThrottled as i32,
-                        detail: "control plane is busy".into(),
-                        retry_after: Some(prost_types::Duration {
-                            seconds: retry_after.as_secs() as i64,
-                            nanos: retry_after.subsec_nanos() as i32,
-                        }),
-                    })
+                    throttled("control plane is busy", retry_after)
                 }
-                Err(e) => refuse(FleetErrorCode::FleetErrorCodeUnavailable, e.to_string()),
+                Err(e) => unavailable(&e),
             },
+            Req::Usage(report) => {
+                match tributary_config::first_violated_field(
+                    "tributary.fleet.prv.UsageReport",
+                    &report,
+                ) {
+                    Err(field) => refuse(
+                        FleetErrorCode::FleetErrorCodeInvalid,
+                        format!("invalid field {field}"),
+                    ),
+                    Ok(()) => match self.leader.usage(&node_id, report, now).await {
+                        Ok(ack) => Res::Usage(ack),
+                        Err(LeaderError::Throttled { retry_after }) => {
+                            throttled("usage reports are rate limited", retry_after)
+                        }
+                        Err(e) => unavailable(&e),
+                    },
+                }
+            }
             Req::TaskRequest(t) => match self.leader.task(&t, now).await {
                 Ok(task) => Res::Task(task),
-                Err(e @ LeaderError::NotGranted { .. }) => {
-                    refuse(FleetErrorCode::FleetErrorCodeNotGranted, e.to_string())
-                }
-                Err(e) => refuse(FleetErrorCode::FleetErrorCodeUnavailable, e.to_string()),
+                Err(LeaderError::NotGranted { .. }) => refuse(
+                    FleetErrorCode::FleetErrorCodeNotGranted,
+                    "task not granted".into(),
+                ),
+                Err(e) => unavailable(&e),
             },
             Req::TaskResult(r) => {
                 metrics::counter!(
@@ -202,12 +249,33 @@ impl ControlActor {
                 .increment(1);
                 match self.leader.task_result(&node_id, &r, now).await {
                     Ok(()) => Res::TaskResult(TaskResultAck {}),
-                    Err(e) => refuse(FleetErrorCode::FleetErrorCodeUnavailable, e.to_string()),
+                    Err(e) => unavailable(&e),
                 }
             }
         };
         reply(res)
     }
+}
+
+/// The request in `payload`, or the typed refusal to send back. The size is checked before
+/// decoding, so an oversize message costs the leader nothing, and the reply never echoes input.
+fn decode_request(payload: &[u8]) -> Result<FleetRequest, Box<FleetResponse>> {
+    let refused = |code: FleetErrorCode, detail: &str| {
+        metrics::counter!("tributary_fleet_refused_total", "code" => code_label(code)).increment(1);
+        Box::new(reply(Res::Error(FleetError {
+            code: code as i32,
+            detail: detail.to_owned(),
+            retry_after: None,
+        })))
+    };
+    if payload.len() > MAX_REQUEST_BYTES {
+        return Err(refused(
+            FleetErrorCode::FleetErrorCodeTooLarge,
+            "request too large",
+        ));
+    }
+    FleetRequest::decode(payload)
+        .map_err(|_| refused(FleetErrorCode::FleetErrorCodeInvalid, "invalid request"))
 }
 
 fn reply(body: fleet_response::Body) -> FleetResponse {
@@ -227,15 +295,9 @@ impl Actor for ControlActor {
         ctx: &ActorContext,
         msg: Message,
     ) -> Result<(), BehaviorError> {
-        let response = match FleetRequest::decode(msg.payload.as_slice()) {
+        let response = match decode_request(&msg.payload) {
             Ok(req) => self.serve(req).await,
-            Err(e) => FleetResponse {
-                body: Some(fleet_response::Body::Error(FleetError {
-                    code: FleetErrorCode::FleetErrorCodeInvalid as i32,
-                    detail: e.to_string(),
-                    retry_after: None,
-                })),
-            },
+            Err(refusal) => *refusal,
         };
         if msg.sender_id.is_empty() {
             return Ok(());
@@ -304,8 +366,9 @@ impl ConfigCache {
 
 /// The config a fleet agent starts with: the last applied one from `state_dir` when it is intact,
 /// otherwise `bootstrap`. Returns it with the digest it runs (empty for the bootstrap config).
-/// A cached config that names no peers or telemetry keeps the bootstrap's: peers are how the node
-/// finds its leader, telemetry is what its probes and scrapes talk to.
+/// A cached config that names no peers, telemetry or usage settings keeps the bootstrap's: peers are
+/// how the node finds its leader, telemetry is what its probes and scrapes talk to, usage is how it
+/// meters.
 pub fn initial_config(
     bootstrap: NodeConfig,
     state_dir: &Path,
@@ -318,6 +381,9 @@ pub fn initial_config(
     }
     if cfg.telemetry.is_none() {
         cfg.telemetry = bootstrap.telemetry;
+    }
+    if cfg.usage.is_none() {
+        cfg.usage = bootstrap.usage;
     }
     Ok((cfg, sha))
 }
@@ -340,6 +406,8 @@ pub struct AgentOptions {
     /// Ed25519 public key (32 bytes) that software artifacts must be signed with; without one
     /// the node refuses software updates.
     pub software_key: Option<Vec<u8>>,
+    /// Length of a usage window in seconds (a divisor of 60); 0 means 60.
+    pub usage_window_seconds: u32,
 }
 
 /// Largest task output a node reports (the `TaskResult.output` limit).
@@ -357,8 +425,6 @@ pub enum ExitRequest {
 
 /// Longest wait after repeated failures (a told `retry_after` can still be longer).
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
-/// Failures after which the backoff stops growing (1 s doubled nine times passes [`MAX_BACKOFF`]).
-const MAX_BACKOFF_STEPS: u32 = 10;
 
 /// How long to wait after a successful round: the interval the leader told, plus up to 10%
 /// random jitter (`unit` in `[0, 1)`), so a fleet that restarted together drifts apart.
@@ -372,8 +438,7 @@ pub fn next_delay(told: Duration, unit: f64) -> Duration {
 /// in `[base/2, base]` (`unit` in `[0, 1)`), so agents refused together do not come back
 /// together and never come back sooner than half the backoff.
 pub fn retry_delay(failures: u32, told: Option<Duration>, unit: f64) -> Duration {
-    let steps = failures.clamp(1, MAX_BACKOFF_STEPS);
-    let exponential = Duration::from_secs(1 << (steps - 1)).min(MAX_BACKOFF);
+    let exponential = backoff_ceiling(Duration::from_secs(1), MAX_BACKOFF, failures);
     let base = exponential.max(told.unwrap_or_default());
     base.mul_f64(0.5 + 0.5 * unit.clamp(0.0, 1.0))
 }
@@ -434,6 +499,8 @@ pub struct FleetAgent {
     software: SoftwareStore,
     /// A revert found at start: the first round asks the process to restart into the old version.
     exit_on_start: Option<ExitRequest>,
+    /// Closes usage windows and delivers them; taken out while a flush borrows the agent.
+    usage: Option<UsageLedger>,
 }
 
 impl FleetAgent {
@@ -473,7 +540,18 @@ impl FleetAgent {
             Ok(StartOutcome::Normal) | Ok(StartOutcome::Confirming) => None,
             Err(e) => return Err(AgentError::Software(e.to_string())),
         };
+        let usage = UsageLedger::open(
+            &opts.state_dir,
+            plexspaces_actor::RequestContextExt::tenant_id(node.request_context()),
+            opts.usage_window_seconds,
+            spool_bound(window_seconds(opts.usage_window_seconds)),
+            now_ms(),
+        )
+        .await
+        .map_err(|e| AgentError::State(std::io::Error::other(e.to_string())))?;
+        zero_agent_series();
         Ok(Self {
+            usage: Some(usage),
             software,
             exit_on_start,
             cache,
@@ -487,6 +565,56 @@ impl FleetAgent {
             generation: 1,
             opts,
         })
+    }
+
+    /// When the usage window being counted ends (milliseconds since the epoch), so the caller can
+    /// wake exactly then; `None` when the agent keeps no ledger.
+    pub fn next_usage_close_ms(&self) -> Option<u64> {
+        self.usage.as_ref().map(UsageLedger::next_close_ms)
+    }
+
+    /// Closes the usage window if it has ended, then delivers what is spooled. Never fails the
+    /// caller: a leader that cannot be reached leaves the windows in the spool and is counted.
+    pub async fn usage_tick(&mut self, node: &RunningNode) {
+        self.usage_round(node).await;
+    }
+
+    /// For a graceful stop, after the node drained: closes the window being counted as it is and
+    /// keeps it in the spool. The network is gone by then; the next start delivers it, in its own
+    /// minute.
+    pub async fn usage_final(&mut self, metrics: &MetricsHandle) {
+        let Some(ledger) = self.usage.as_mut() else {
+            return;
+        };
+        if let Err(e) = ledger.close_open(&totals_from(&metrics.render())).await {
+            tracing::warn!(error = %e, "could not spool the last usage window");
+        }
+    }
+
+    async fn usage_round(&mut self, node: &RunningNode) {
+        let Some(mut ledger) = self.usage.take() else {
+            return;
+        };
+        let now = now_ms();
+        let totals = || totals_from(&node.metrics_snapshot(usize::MAX));
+        let closed = ledger.close_due(now, totals).await;
+        let sent = match closed {
+            Ok(_) => ledger.flush(&Link(self), now).await,
+            Err(e) => Err(e),
+        };
+        let result = match &sent {
+            Ok(()) => "ok",
+            Err(LedgerError::Leader(AgentError::Throttled { .. })) => {
+                tracing::debug!("usage windows stay spooled: the leader asked for time");
+                "throttled"
+            }
+            Err(e) => {
+                tracing::debug!(error = %e, "usage windows stay spooled");
+                "error"
+            }
+        };
+        metrics::counter!("tributary_usage_flushes_total", "result" => result).increment(1);
+        self.usage = Some(ledger);
     }
 
     /// The last applied config on disk, if intact.
@@ -536,17 +664,8 @@ impl FleetAgent {
     /// One heartbeat round: Hello if needed, Heartbeat, then every granted task.
     pub async fn step(&mut self, node: &RunningNode) -> Result<StepReport, AgentError> {
         let result = self.round(node).await;
-        let label = match &result {
-            Ok(_) => "ok",
-            Err(AgentError::Unreachable(_)) => "unreachable",
-            Err(AgentError::BadReply(_)) => "refused",
-            Err(AgentError::Throttled { .. }) => "throttled",
-            Err(AgentError::NotEnrolled) => "not_enrolled",
-            Err(AgentError::State(_)) | Err(AgentError::Id(_)) | Err(AgentError::Software(_)) => {
-                "error"
-            }
-        };
-        metrics::counter!("tributary_fleet_heartbeats_total", "result" => label).increment(1);
+        metrics::counter!("tributary_fleet_heartbeats_total", "result" => RoundResult::of(&result).label())
+            .increment(1);
         result
     }
 
@@ -692,7 +811,7 @@ impl FleetAgent {
         metrics::counter!(
             "tributary_fleet_tasks_total",
             "kind" => format!("{:?}", TaskKind::try_from(kind).unwrap_or_default()),
-            "result" => if outcome == TaskOutcome::TaskOutcomeCompleted { "completed" } else { "failed" }
+            "result" => task_result_label(outcome == TaskOutcome::TaskOutcomeCompleted)
         )
         .increment(1);
         let result = TaskResult {
@@ -728,7 +847,7 @@ impl FleetAgent {
             self.software.switch(&offer.version, VERSION, deadline)
         }
         .await;
-        let status = if attempt.is_ok() { "staged" } else { "refused" };
+        let status = software_result_label(attempt.is_ok());
         metrics::counter!("tributary_fleet_software_updates_total", "result" => status)
             .increment(1);
         if let Err(e) = &attempt {
@@ -792,6 +911,24 @@ impl FleetAgent {
     }
 }
 
+/// The agent as the usage ledger's destination.
+struct Link<'a>(&'a FleetAgent);
+
+#[async_trait]
+impl ReportSink for Link<'_> {
+    async fn deliver(&self, report: UsageReport) -> Result<UsageAck, AgentError> {
+        match self.0.call(fleet_request::Body::Usage(report)).await? {
+            fleet_response::Body::Usage(ack) => Ok(ack),
+            fleet_response::Body::Hello(_)
+            | fleet_response::Body::Heartbeat(_)
+            | fleet_response::Body::Task(_)
+            | fleet_response::Body::TaskResult(_)
+            | fleet_response::Body::Enrolled(_)
+            | fleet_response::Body::Error(_) => Err(unexpected("usage")),
+        }
+    }
+}
+
 fn unexpected(want: &str) -> AgentError {
     AgentError::BadReply(format!("expected a {want} reply"))
 }
@@ -803,6 +940,7 @@ fn as_hello(b: fleet_response::Body) -> Result<HelloAck, AgentError> {
         | fleet_response::Body::Task(_)
         | fleet_response::Body::TaskResult(_)
         | fleet_response::Body::Enrolled(_)
+        | fleet_response::Body::Usage(_)
         | fleet_response::Body::Error(_) => Err(unexpected("hello")),
     }
 }
@@ -814,6 +952,7 @@ fn as_heartbeat(b: fleet_response::Body) -> Result<HeartbeatReply, AgentError> {
         | fleet_response::Body::Task(_)
         | fleet_response::Body::TaskResult(_)
         | fleet_response::Body::Enrolled(_)
+        | fleet_response::Body::Usage(_)
         | fleet_response::Body::Error(_) => Err(unexpected("heartbeat")),
     }
 }
@@ -825,6 +964,7 @@ fn as_task(b: fleet_response::Body) -> Result<Task, AgentError> {
         | fleet_response::Body::Heartbeat(_)
         | fleet_response::Body::TaskResult(_)
         | fleet_response::Body::Enrolled(_)
+        | fleet_response::Body::Usage(_)
         | fleet_response::Body::Error(_) => Err(unexpected("task")),
     }
 }
@@ -836,6 +976,7 @@ fn as_task_result(b: fleet_response::Body) -> Result<(), AgentError> {
         | fleet_response::Body::Heartbeat(_)
         | fleet_response::Body::Task(_)
         | fleet_response::Body::Enrolled(_)
+        | fleet_response::Body::Usage(_)
         | fleet_response::Body::Error(_) => Err(unexpected("task result")),
     }
 }
@@ -847,6 +988,7 @@ fn as_enrolled(b: fleet_response::Body) -> Result<Enrolled, AgentError> {
         | fleet_response::Body::Heartbeat(_)
         | fleet_response::Body::Task(_)
         | fleet_response::Body::TaskResult(_)
+        | fleet_response::Body::Usage(_)
         | fleet_response::Body::Error(_) => Err(unexpected("enrollment")),
     }
 }
@@ -920,10 +1062,435 @@ mod backoff_tests {
             failures in 0u32..40, told_s in 0u64..1000, unit in 0.0f64..1.0,
         ) {
             let told = Duration::from_secs(told_s);
-            let base = Duration::from_secs(1 << (failures.clamp(1, MAX_BACKOFF_STEPS) - 1)).min(MAX_BACKOFF).max(told);
+            let base = Duration::from_secs((1u64 << (failures.clamp(1, 10) - 1)).min(300)).max(told);
             let d = retry_delay(failures, Some(told), unit);
             prop_assert!(d >= base / 2 - Duration::from_micros(1));
             prop_assert!(d <= base);
         }
+    }
+}
+
+#[cfg(test)]
+mod initial_config_tests {
+    use super::*;
+
+    #[test]
+    fn a_cached_config_keeps_the_usage_window_of_the_bootstrap() {
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = "capabilities: [CAPABILITY_DATA]\n";
+        ConfigCache::new(dir.path())
+            .unwrap()
+            .store(&sha256_hex(yaml.as_bytes()), yaml)
+            .unwrap();
+        let bootstrap = tributary_config::load_yaml(
+            "capabilities: [CAPABILITY_DATA]\nusage: {windowSeconds: 5}\n",
+        )
+        .unwrap();
+        let (cfg, sha) = initial_config(bootstrap, dir.path()).unwrap();
+        assert!(!sha.is_empty(), "the cache was used");
+        assert_eq!(cfg.usage.map(|u| u.window_seconds), Some(5));
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    //! What the leader trusts from an agent: the identity recorded at enrollment, never anything
+    //! the agent says about itself, and nothing from a message it cannot bound.
+
+    use object_store::memory::InMemory;
+    use prost::encoding::{encode_key, encode_varint, WireType};
+    use tributary_controlplane::catalog::{put_fragment_version, put_group};
+    use tributary_controlplane::{identity, LeaderOptions, Store};
+    use tributary_proto::config::v1::{
+        sink, source, ConfigComponents, FileSink, OtlpGrpcSource, Pipeline, Route, Sink, Source,
+    };
+    use tributary_proto::fleet::prv::{fleet_request::Body, UsageRejectReason, UsageWindow};
+    use tributary_proto::fleet::v1::{
+        rollout_policy::Strategy, AllAtOnce, ConfigFragmentVersion, FragmentRef, Group,
+        NodeSelector, RolloutPolicy,
+    };
+
+    use super::*;
+
+    const TENANT: &str = "tenants/tributary";
+    const FRAGMENT: &str =
+        "tenants/tributary/configFragments/base/versions/01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    /// A leader whose one group serves nodes labelled `role=edge`.
+    async fn actor() -> (ControlActor, Store) {
+        actor_with_usage_quota(0, 0).await
+    }
+
+    /// The control actor with a usage quota of `burst` reports at once, then `per_minute`.
+    async fn actor_with_usage_quota(per_minute: u32, burst: u32) -> (ControlActor, Store) {
+        let store = Store::new(Arc::new(InMemory::new()), TENANT);
+        let comps = ConfigComponents {
+            sources: vec![Source {
+                id: "in".into(),
+                kind: Some(source::Kind::OtlpGrpc(OtlpGrpcSource {
+                    listen: "127.0.0.1:0".into(),
+                })),
+            }],
+            sinks: vec![Sink {
+                id: "out".into(),
+                kind: Some(sink::Kind::File(FileSink {
+                    path: "/tmp/spoof-test-out.ndjson".into(),
+                })),
+                ..Default::default()
+            }],
+            pipelines: vec![Pipeline {
+                id: "pass".into(),
+                outputs: vec![tributary_proto::config::v1::Output {
+                    sink: "out".into(),
+                    filter: String::new(),
+                }],
+                ..Default::default()
+            }],
+            routes: vec![Route {
+                source: "in".into(),
+                pipeline: "pass".into(),
+                ..Default::default()
+            }],
+        };
+        put_fragment_version(
+            &store,
+            &ConfigFragmentVersion {
+                name: FRAGMENT.into(),
+                fragment: Some(comps),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        put_group(
+            &store,
+            &Group {
+                name: format!("{TENANT}/groups/edge"),
+                selector: Some(NodeSelector {
+                    match_labels: [("role".to_string(), "edge".to_string())].into(),
+                    requirements: vec![],
+                }),
+                fragments: vec![FragmentRef {
+                    fragment_version: FRAGMENT.into(),
+                    params: Default::default(),
+                }],
+                rollout: Some(RolloutPolicy {
+                    strategy: Some(Strategy::AllAtOnce(AllAtOnce {})),
+                    ..Default::default()
+                }),
+                etag: "e1".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let leader = Leader::new(
+            store.clone(),
+            LeaderOptions {
+                grant_ttl: Duration::from_secs(30),
+                heartbeat: Duration::from_secs(10),
+                max_heartbeat: Duration::from_secs(120),
+                shed_utilization: 0.0,
+                usage_reports_per_minute: per_minute,
+                usage_burst: burst,
+            },
+        );
+        (
+            ControlActor {
+                leader: Arc::new(leader),
+            },
+            store,
+        )
+    }
+
+    /// An agent as enrolled: its id, its secret, and the role the token gave it.
+    async fn enrolled(actor: &ControlActor, store: &Store, id: &str, role: &str) -> String {
+        let token = identity::create_token(
+            store,
+            [("role".to_string(), role.to_string())].into(),
+            now_ms(),
+            3_600_000,
+            0,
+        )
+        .await
+        .unwrap();
+        let reply = actor
+            .serve(FleetRequest {
+                node_id: id.into(),
+                body: Some(Body::Enroll(Enroll { token })),
+                ..Default::default()
+            })
+            .await;
+        match reply.body {
+            Some(fleet_response::Body::Enrolled(e)) => e.node_secret,
+            other => panic!("enrollment failed: {other:?}"),
+        }
+    }
+
+    fn hello(id: &str) -> Hello {
+        Hello {
+            node_id: id.into(),
+            boot_id: ulid::Ulid::new().to_string(),
+            software_version: "1.0.0".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            capabilities: vec![Capability::CapabilityData as i32],
+            ..Default::default()
+        }
+    }
+
+    fn heartbeat(id: &str, hello_hash: &str) -> Heartbeat {
+        Heartbeat {
+            node_id: id.into(),
+            hello_hash: hello_hash.into(),
+            config: Some(ConfigState::default()),
+            health: Some(NodeHealth {
+                state: HealthState::HealthStateHealthy as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    /// `message` with one more field a newer agent might send, appended as an unknown field.
+    fn with_unknown_field(mut message: Vec<u8>, number: u32, value: &[u8]) -> Vec<u8> {
+        encode_key(number, WireType::LengthDelimited, &mut message);
+        encode_varint(value.len() as u64, &mut message);
+        message.extend_from_slice(value);
+        message
+    }
+
+    /// A `FleetRequest` whose sender, secret and one oneof body are given as raw bytes, so the
+    /// body (and the request) can carry fields this version does not know.
+    fn raw_request(
+        id: &str,
+        secret: &str,
+        body_field: u32,
+        body: &[u8],
+        extra: &[(u32, &[u8])],
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut put = |n: u32, v: &[u8]| {
+            encode_key(n, WireType::LengthDelimited, &mut out);
+            encode_varint(v.len() as u64, &mut out);
+            out.extend_from_slice(v);
+        };
+        put(body_field, body);
+        put(10, id.as_bytes());
+        put(11, secret.as_bytes());
+        for (n, v) in extra {
+            put(*n, v);
+        }
+        out
+    }
+
+    async fn serve_raw(actor: &ControlActor, bytes: &[u8]) -> FleetResponse {
+        actor
+            .serve(FleetRequest::decode(bytes).expect("a newer agent's message decodes"))
+            .await
+    }
+
+    fn error_of(r: &FleetResponse) -> Option<FleetErrorCode> {
+        match &r.body {
+            Some(fleet_response::Body::Error(e)) => FleetErrorCode::try_from(e.code).ok(),
+            _ => None,
+        }
+    }
+
+    fn config_tasks(r: &FleetResponse) -> usize {
+        match &r.body {
+            Some(fleet_response::Body::Heartbeat(h)) => h
+                .tasks
+                .iter()
+                .filter(|t| t.kind == TaskKind::TaskKindConfigUpdate as i32)
+                .count(),
+            other => panic!("not a heartbeat reply: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_node_cannot_claim_labels_a_tenant_a_group_or_a_mode_its_enrollment_did_not_give() {
+        let (actor, store) = actor().await;
+        let (other_secret, edge_secret) = (
+            enrolled(&actor, &store, "other-1", "other").await,
+            enrolled(&actor, &store, "edge-1", "edge").await,
+        );
+        let mut hashes = Vec::new();
+        for (id, secret) in [("other-1", &other_secret), ("edge-1", &edge_secret)] {
+            let h = hello(id);
+            // The hello of a newer or hostile agent: unknown fields 15..18 say it is an "edge"
+            // node of another tenant, in a group it picked, in a mode it chose.
+            let spoof: Vec<(u32, Vec<u8>)> = vec![
+                (15, b"role=edge".to_vec()),
+                (16, b"other-tenant".to_vec()),
+                (17, b"edge".to_vec()),
+                (18, b"CAPABILITY_CONTROL".to_vec()),
+            ];
+            let mut body = h.encode_to_vec();
+            for (n, v) in &spoof {
+                body = with_unknown_field(body, *n, v);
+            }
+            let reply = serve_raw(
+                &actor,
+                &raw_request(id, secret, 1, &body, &[(15, b"role=edge")]),
+            )
+            .await;
+            let Some(fleet_response::Body::Hello(ack)) = reply.body else {
+                panic!("a hello with unknown fields is accepted: {reply:?}");
+            };
+            hashes.push(ack.hello_hash);
+        }
+        // The same for the heartbeat, whose config state once carried labels (reserved field 4).
+        for (((id, secret), hash), wants) in [("other-1", &other_secret), ("edge-1", &edge_secret)]
+            .into_iter()
+            .zip(hashes.iter())
+            .zip([0usize, 1])
+        {
+            let mut hb = heartbeat(id, hash);
+            hb.config = Some(ConfigState::default());
+            let mut bytes = hb.encode_to_vec();
+            bytes = with_unknown_field(bytes, 15, b"labels role=edge group=edge tenant=other");
+            let reply = serve_raw(&actor, &raw_request(id, secret, 2, &bytes, &[])).await;
+            assert_eq!(
+                config_tasks(&reply),
+                wants,
+                "{id}: a node is selected by its enrolled labels only"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_naming_another_node_or_another_tenant_is_refused() {
+        let (actor, store) = actor().await;
+        let secret = enrolled(&actor, &store, "edge-1", "edge").await;
+        let _ = enrolled(&actor, &store, "edge-2", "edge").await;
+        let sealed = |body: Body| FleetRequest {
+            node_id: "edge-1".into(),
+            secret: secret.clone(),
+            body: Some(body),
+        };
+        // A hello, a heartbeat and a task request for a different node id.
+        for body in [
+            Body::Hello(hello("edge-2")),
+            Body::Heartbeat(heartbeat("edge-2", &"0".repeat(64))),
+            Body::TaskRequest(TaskRequest {
+                node_id: "edge-2".into(),
+                task_id: ulid::Ulid::new().to_string(),
+            }),
+        ] {
+            let r = actor.serve(sealed(body)).await;
+            assert_eq!(error_of(&r), Some(FleetErrorCode::FleetErrorCodeInvalid));
+        }
+        // A wrong secret is refused the same way as an unknown node.
+        let r = actor
+            .serve(FleetRequest {
+                node_id: "edge-1".into(),
+                secret: "not-the-secret".into(),
+                body: Some(Body::Hello(hello("edge-1"))),
+            })
+            .await;
+        assert_eq!(
+            error_of(&r),
+            Some(FleetErrorCode::FleetErrorCodeUnauthenticated)
+        );
+
+        // A usage report for another tenant is rejected window by window and stores nothing.
+        let r = actor.serve(sealed(Body::Hello(hello("edge-1")))).await;
+        assert!(matches!(r.body, Some(fleet_response::Body::Hello(_))));
+        let before = store.object_names("usage").await.unwrap();
+        let report = usage_report("someone-else");
+        let r = actor.serve(sealed(Body::Usage(report))).await;
+        match r.body {
+            Some(fleet_response::Body::Usage(ack)) => {
+                assert_eq!(ack.rejections.len(), 1);
+                assert_eq!(
+                    ack.rejections[0].reason,
+                    UsageRejectReason::UsageRejectReasonTenantMismatch as i32
+                );
+            }
+            other => panic!("a refused report is acknowledged with its rejection: {other:?}"),
+        }
+        assert_eq!(store.object_names("usage").await.unwrap(), before);
+    }
+
+    fn usage_report(tenant: &str) -> UsageReport {
+        let at = prost_types::Timestamp {
+            seconds: 1_709_211_600,
+            nanos: 0,
+        };
+        UsageReport {
+            report_id: ulid::Ulid::new().to_string(),
+            tenant: tenant.into(),
+            node_sent_at: Some(at),
+            windows: vec![UsageWindow {
+                epoch: ulid::Ulid::new().to_string(),
+                window_start: Some(at),
+                window_seconds: 60,
+                dimension: Some(tributary_proto::fleet::prv::UsageDimension {
+                    kind: tributary_proto::fleet::prv::UsageKind::UsageKindSourceReceived as i32,
+                    stage: "source:in".into(),
+                    ..Default::default()
+                }),
+                events: 1,
+                bytes: 1,
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn a_node_over_its_usage_quota_gets_a_typed_throttled_answer_with_a_wait() {
+        // One report, then one a minute: the second, sent at once, must wait nearly a minute.
+        let (actor, store) = actor_with_usage_quota(1, 1).await;
+        let secret = enrolled(&actor, &store, "edge-1", "edge").await;
+        let sealed = |body: Body| FleetRequest {
+            node_id: "edge-1".into(),
+            secret: secret.clone(),
+            body: Some(body),
+        };
+        let r = actor.serve(sealed(Body::Hello(hello("edge-1")))).await;
+        assert!(matches!(r.body, Some(fleet_response::Body::Hello(_))));
+        let send = || actor.serve(sealed(Body::Usage(usage_report("tributary"))));
+        let r = send().await;
+        assert!(
+            matches!(r.body, Some(fleet_response::Body::Usage(ref a)) if a.stored == 1),
+            "{r:?}"
+        );
+        let r = send().await;
+        let Some(fleet_response::Body::Error(e)) = r.body else {
+            panic!("the second report is refused: {r:?}");
+        };
+        assert_eq!(e.code, FleetErrorCode::FleetErrorCodeThrottled as i32);
+        let wait = e
+            .retry_after
+            .expect("a throttled answer says how long to wait");
+        assert!(
+            (1..=60).contains(&wait.seconds),
+            "a token takes a minute at one a minute, so the wait is under it: {wait:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_oversize_request_is_refused_with_a_typed_error_and_leaks_nothing() {
+        let (actor, store) = actor().await;
+        let secret = enrolled(&actor, &store, "edge-1", "edge").await;
+        let mut message = vec![0x5a; MAX_REQUEST_BYTES + 1];
+        let refusal = decode_request(&message).unwrap_err();
+        assert_eq!(
+            error_of(&refusal),
+            Some(FleetErrorCode::FleetErrorCodeTooLarge)
+        );
+        let Some(fleet_response::Body::Error(e)) = refusal.body else {
+            unreachable!()
+        };
+        assert_eq!(e.detail, "request too large");
+        // At the limit the message is decoded (here it is garbage, so it is refused as invalid,
+        // without echoing a byte of it).
+        message.truncate(MAX_REQUEST_BYTES);
+        let refusal = decode_request(&message).unwrap_err();
+        assert_eq!(
+            error_of(&refusal),
+            Some(FleetErrorCode::FleetErrorCodeInvalid)
+        );
+        let _ = (actor, secret);
     }
 }

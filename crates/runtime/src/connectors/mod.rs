@@ -19,7 +19,6 @@ mod kube_metrics;
 mod object;
 mod object_state;
 mod out;
-mod prometheus_text;
 mod remote_write;
 mod scrape;
 mod statsd;

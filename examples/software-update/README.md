@@ -40,3 +40,9 @@ A control node (its admin API, an admin token from `fleet token-sign`, an enroll
 ## Docs
 
 [Fleet: software releases](../../docs/fleet.md#software-releases), [jobs](../../docs/fleet.md#jobs), [security: signed software](../../docs/security.md#signed-software), [use cases](../../docs/use-cases.md#signed-software-update-with-rollback).
+
+## Run it yourself
+
+- The whole example, narrated (each step, request, response and metrics are printed): `bash examples/software-update/test.sh`. Its logs and outputs stay in `target/examples/software-update/`; `QUIET=1` prints one line.
+- For the leader and a worker in separate terminals: `scripts/tributary.sh start-leader`, `scripts/tributary.sh apply-demo`, `scripts/tributary.sh start-worker`, then `scripts/tributary.sh logs` and `scripts/tributary.sh status`. Stop with `scripts/tributary.sh stop all`.
+- All examples: `examples/test_all.sh` (`--list`, `--resume`). See [getting started](../../docs/getting-started.md).

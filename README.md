@@ -38,7 +38,7 @@ Every long-lived component is a PlexSpaces actor and the unit of failure is the 
 - Receive JSON events or standard OTLP/HTTP logs over HTTP (`POST /v1/events`, `POST /v1/logs`), syslog (TCP and UDP), raw TCP/UDP streams cut by event breakers (multiline, JSON, CSV), followed log files (crash-safe checkpoints), Kubernetes pod logs and events, objects replayed from a bucket, and metrics (Prometheus scrape and remote write, StatsD, host and kubelet metrics) as well as OTLP: [configuration](docs/configuration.md).
 - Roll events up into metrics, sample, suppress, enrich from lookup tables, fan one stream out to several destinations: [sample, suppress, enrich](docs/use-cases.md#sample-suppress-and-enrich), [fan-out](docs/use-cases.md#fan-out-one-stream-several-destinations), [rollups](docs/use-cases.md#logs-and-metrics-into-rollups).
 - Deliver to Splunk HEC, Elasticsearch, Loki, ClickHouse, Prometheus remote write, syslog or any HTTP endpoint: [existing backends](docs/use-cases.md#deliver-to-existing-backends).
-- Count usage with standard Prometheus counters: [usage accounting](docs/use-cases.md#usage-accounting).
+- Count usage per tenant, group and stage in closed windows that survive outages and restarts: [usage accounting](docs/use-cases.md#usage-accounting).
 - Survive crashes and outages: durable sink queues, retries with backoff, a circuit breaker, dead-letter files you can replay: [reliable delivery](docs/use-cases.md#reliable-delivery-across-a-crash), [dead letters](docs/use-cases.md#dead-letters-and-replay).
 - Change config without dropping events (blue/green reload): [reload](docs/use-cases.md#blue-green-config-reload).
 - Chain nodes (edge to center) as actors with at-least-once acknowledgement.

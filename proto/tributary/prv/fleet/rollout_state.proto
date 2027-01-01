@@ -62,16 +62,21 @@ message RolloutHeader {
   }];
   // phase_started is when the current phase began (bake time is measured from it).
   google.protobuf.Timestamp phase_started = 4;
-  // shards is how many shards hold the node records; fixed when the rollout starts.
+  // shards is how many shards hold the node records; sized to the fleet and fixed when the
+  // rollout starts, so one rollout uses one count for its whole life.
   uint32 shards = 5 [(buf.validate.field).uint32 = {
     gte: 1
-    lte: 4096
+    lte: 8192
   }];
   // counts holds each shard's tallies as of its last write, by shard number.
-  map<uint32, ShardCounts> counts = 6 [(buf.validate.field).map.max_pairs = 4096];
+  map<uint32, ShardCounts> counts = 6 [(buf.validate.field).map.max_pairs = 8192];
   // slots maps each node that holds a slot to when the slot frees (unix milliseconds): a grant
   // holds it until the grant expires, an applied node until its healthy window has passed.
   map<string, uint64> slots = 7 [(buf.validate.field).map.max_pairs = 1000000];
+  // revision is the version of the group's log that this rollout is for. An etag is a digest, so
+  // it cannot tell which of two rollouts is newer; the revision can: a check-in made from an older
+  // revision than this one never replaces the header.
+  uint64 revision = 8 [(buf.validate.field).uint64.lte = 9223372036854775807];
 }
 
 // RolloutShard holds the records of the nodes whose ids hash to one shard.
@@ -82,6 +87,11 @@ message RolloutShard {
   map<string, NodeRollout> nodes = 2 [(buf.validate.field).map.max_pairs = 1000000];
   // counts tallies the nodes above, written with them so the two always agree.
   ShardCounts counts = 3;
+  // revision is the header revision of the rollout the records belong to. The version is a digest,
+  // so the same config rolled out again (with another between) matches it again; records of a
+  // shard whose revision differs from the current header's are those of an earlier run and read
+  // as empty.
+  uint64 revision = 4 [(buf.validate.field).uint64.lte = 9223372036854775807];
 }
 
 // ShardCounts tallies the node records of one shard.

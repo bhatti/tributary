@@ -6,6 +6,7 @@
 # Usage: examples/bench/bench-steady.sh [events per second] [seconds] [concurrency] [batch]
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
+. "$HERE/../lib.sh"
 RATE="${1:-10000}"; SECS="${2:-60}"; CONC="${3:-4}"; BATCH="${4:-100}"
 EVENTS=$((RATE * SECS))
 cargo build --release --quiet -p tributary --manifest-path "$ROOT/Cargo.toml" 2>/dev/null
@@ -30,7 +31,15 @@ cpu() { ps -o time= -p "$PID" | awk -F: '{s=0; for(i=1;i<=NF;i++) s=s*60+$i; pri
 rss() { echo $(( $(ps -o rss= -p "$PID") / 1024 )); }
 echo "idle rss: $(rss) MB"
 C0=$(cpu)
-SENT="$("$BIN" send-test --endpoint "http://$OTLP" --count "$EVENTS" --batch "$BATCH" --concurrency "$CONC" --rate "$RATE")"
+# Load in the background so `top` can sample the node while it works.
+"$BIN" send-test --endpoint "http://$OTLP" --count "$EVENTS" --batch "$BATCH" --concurrency "$CONC" --rate "$RATE" > "$WORK/send.out" &
+SENDER=$!
+received_some() { curl -fsS "http://$METRICS/metrics" | awk '/^tributary_events_received_total\{stage="source:in"\}/ { if ($NF > 0) found = 1 } END { exit !found }'; }
+wait_for "the load to start arriving" received_some
+echo "tributary top --endpoint $METRICS --interval 1"
+top_under_load "$SENDER" "$METRICS" "$WORK/top.out" 1
+wait "$SENDER"
+SENT="$(cat "$WORK/send.out")"
 echo "$SENT"
 ELAPSED="$(echo "$SENT" | sed -n 's/.* in \([0-9.]*\)s .*/\1/p')"
 # The last batch is still waiting for its flush delay: wait (bounded) until everything is delivered.

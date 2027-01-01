@@ -4,6 +4,7 @@
 
 use super::actor_link::{ingest_name, ActorWriter, IngestActor};
 use super::fleet::{ControlActor, CONTROL_ACTOR};
+use super::fleet_metrics::zero_control_series;
 use super::sinks::{BatchWriter, Sink};
 use super::source::{BatchSink, OtlpLogs, Rejected};
 use crate::actors::{tell_batch, OutputRef, PipelineActor, RuntimeError, SinkActor};
@@ -12,7 +13,10 @@ use crate::flight::{Flights, InFlight};
 use crate::platform::Platform;
 use crate::queue::{QueueSpec, SinkQueue};
 use crate::supervision::{default_intensity, Tree, Watch};
-use crate::telemetry::{bytes_in, bytes_out, events_dropped, events_in, events_out, MetricsHandle};
+use crate::telemetry::{
+    bytes_in, bytes_out, events_dropped, events_in, events_out, source_rejected, source_started,
+    spawn_poll_delay_sampler, stage_started, MetricsHandle,
+};
 use arc_swap::ArcSwap;
 use opentelemetry_proto::tonic::collector::logs::v1::logs_service_server::LogsServiceServer;
 use plexspaces_proto::common::v1::BackpressureStrategy;
@@ -65,6 +69,10 @@ pub struct ControlOptions {
     pub max_heartbeat: Duration,
     /// Utilization at which the replica sheds heartbeats; 0 means the default.
     pub shed_utilization: f64,
+    /// Usage reports one node may send per minute; 0 means the default.
+    pub usage_reports_per_minute: u32,
+    /// Usage reports one node may send at once; 0 means the default.
+    pub usage_burst: u32,
 }
 
 impl StartOptions {
@@ -247,9 +255,9 @@ struct Router {
     draining: AtomicBool,
 }
 
-#[async_trait::async_trait]
-impl BatchSink for Router {
-    async fn accept(&self, source: &str, batch: EventBatch) -> Result<(), Rejected> {
+impl Router {
+    /// Routes one batch to its pipelines; the refusal, if any, is counted by the caller.
+    async fn route_batch(&self, source: &str, batch: EventBatch) -> Result<(), Rejected> {
         if self.draining.load(Ordering::SeqCst) {
             return Err(Rejected::ShuttingDown);
         }
@@ -300,6 +308,23 @@ impl BatchSink for Router {
             events_dropped(&stage, reason, count);
         }
         Ok(())
+    }
+}
+
+#[async_trait::async_trait]
+impl BatchSink for Router {
+    async fn accept(&self, source: &str, batch: EventBatch) -> Result<(), Rejected> {
+        let accepted = self.route_batch(source, batch).await;
+        if let Err(why) = &accepted {
+            source_rejected(
+                source,
+                match why {
+                    Rejected::Busy => "busy",
+                    Rejected::ShuttingDown => "shutting_down",
+                },
+            );
+        }
+        accepted
     }
 
     async fn settled(&self, source: &str) {
@@ -494,6 +519,8 @@ pub struct RunningNode {
     telemetry: Option<tributary_proto::config::v1::Telemetry>,
     ready: Arc<AtomicBool>,
     addresses: Mutex<Addresses>,
+    /// Samples how late the runtime wakes timers; stopped with the node.
+    poll_delay: tokio::task::JoinHandle<()>,
     /// Serialises reloads and shutdown; holds the servers.
     servers: tokio::sync::Mutex<Servers>,
 }
@@ -561,6 +588,10 @@ impl Generation {
         mut external: HashMap<String, Box<dyn BatchWriter>>,
     ) -> Result<Generation, RuntimeError> {
         let flight = Arc::new(Flights::new(cfg.sources.iter().map(|s| s.id.as_str())));
+        for source in &cfg.sources {
+            stage_started(&format!("source:{}", source.id));
+            source_started(&source.id);
+        }
         let window = Arc::new(Semaphore::new(shared.opts.max_in_flight_batches));
         let draining = Arc::new(AtomicBool::new(false));
         let (mut sinks, mut relays, mut pipelines, mut aggregating) =
@@ -627,6 +658,7 @@ impl Generation {
                 (None, _) => Sink::build(s).await?,
             };
             let stage = format!("sink:{}", s.id);
+            stage_started(&stage);
             let spec = QueueSpec {
                 stage: stage.clone(),
                 sink_id: &s.id,
@@ -693,8 +725,10 @@ impl Generation {
                     })
                     .collect::<Result<Vec<_>, RuntimeError>>()?;
                 let aggregates = pipeline.aggregates();
+                let stage = format!("pipeline:{}", p.id);
+                stage_started(&stage);
                 let actor = PipelineActor {
-                    stage: format!("pipeline:{}", p.id),
+                    stage,
                     shard,
                     pipeline,
                     outputs,
@@ -913,8 +947,11 @@ impl Runtime {
                         heartbeat: c.heartbeat,
                         max_heartbeat: c.max_heartbeat,
                         shed_utilization: c.shed_utilization,
+                        usage_reports_per_minute: c.usage_reports_per_minute,
+                        usage_burst: c.usage_burst,
                     },
                 ));
+                zero_control_series();
                 let actor = ControlActor { leader };
                 servers.control =
                     Some(spawn_actor(&node, &ctx, CONTROL_ACTOR.to_owned(), actor).await?);
@@ -966,6 +1003,7 @@ impl Runtime {
             telemetry: cfg.telemetry.clone(),
             ready,
             addresses: Mutex::new(addresses),
+            poll_delay: spawn_poll_delay_sampler(),
             servers: tokio::sync::Mutex::new(servers),
         })
     }
@@ -1001,6 +1039,11 @@ impl RunningNode {
         }
         let cut = text[..max].rfind('\n').map_or(0, |i| i + 1);
         text[..cut].to_owned()
+    }
+
+    /// The node's metrics recorder, readable after the node was shut down.
+    pub fn metrics_handle(&self) -> MetricsHandle {
+        self.opts.metrics.clone()
     }
 
     pub(crate) fn node_id(&self) -> &str {
@@ -1279,6 +1322,7 @@ impl RunningNode {
         if let Some((_, l)) = servers.metrics.take() {
             l.stop().await;
         }
+        self.poll_delay.abort();
         let current = self.router.current.load_full();
         current.stop(&self.node, &self.ctx, &self.tree).await;
         if let Err(e) = self.tree.stop().await {

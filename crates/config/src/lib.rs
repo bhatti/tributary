@@ -31,8 +31,8 @@ use std::sync::OnceLock;
 
 pub use check::{check_semantics, Entity, SemanticError};
 pub use resolve::{
-    check_placeholders, load_fragment_version, load_group, preview, resolve_node_config,
-    validate_message, validate_software_offer,
+    check_placeholders, first_violated_field, load_fragment_version, load_group, preview,
+    resolve_node_config, validate_message, validate_software_offer,
 };
 pub use tributary_proto::config::v1::NodeConfig;
 pub use tributary_proto::fleet::prv::{AppliedFragment, Preview};
@@ -84,6 +84,12 @@ pub enum ConfigError {
     },
 }
 
+/// The one rule validator; building it compiles every rule, which costs more than a validation.
+fn validator() -> &'static prost_protovalidate::Validator {
+    static VALIDATOR: OnceLock<prost_protovalidate::Validator> = OnceLock::new();
+    VALIDATOR.get_or_init(prost_protovalidate::Validator::new)
+}
+
 fn pool() -> &'static DescriptorPool {
     static POOL: OnceLock<DescriptorPool> = OnceLock::new();
     POOL.get_or_init(|| {
@@ -102,7 +108,7 @@ pub fn load_yaml(text: &str) -> Result<NodeConfig, ConfigError> {
     let opts = DeserializeOptions::new().deny_unknown_fields(true);
     let dynamic = DynamicMessage::deserialize_with_options(desc, value, &opts)
         .map_err(|e| ConfigError::Schema(e.to_string()))?;
-    prost_protovalidate::Validator::new()
+    validator()
         .validate(&dynamic)
         .map_err(|e| ConfigError::Validation(e.to_string()))?;
     let cfg = NodeConfig::decode(dynamic.encode_to_vec().as_slice())

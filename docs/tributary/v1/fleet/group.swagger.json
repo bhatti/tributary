@@ -393,7 +393,21 @@
           },
           {
             "name": "pageToken",
-            "description": "page_token continues a previous listing.",
+            "description": "page_token continues a previous listing; it is only valid with the same request.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "filter keeps matching groups: terms `field = \"value\"` joined by AND, with field\n`software_version` (the desired software version).",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "order_by is empty or `name`: ascending by resource name (see ListNodesRequest).",
             "in": "query",
             "required": false,
             "type": "string"
@@ -542,7 +556,21 @@
           },
           {
             "name": "pageToken",
-            "description": "page_token continues a previous listing.",
+            "description": "page_token continues a previous listing; it is only valid with the same request.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "filter keeps matching releases: terms `field = \"value\"` joined by AND, with field `state`\n(PENDING, CANARY, ROLLING, PAUSED, COMPLETED, ROLLED_BACK, FAILED).",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "order_by is empty or `name`: oldest first, since release ids are ULIDs (see ListNodesRequest).",
             "in": "query",
             "required": false,
             "type": "string"
@@ -758,6 +786,26 @@
           "type": "number",
           "format": "double",
           "description": "shed_utilization is how busy the replica may be (busy time over wall time, averaged over\n10 s; 1.0 is one fully busy core) before it stops deciding heartbeats and answers THROTTLED\nwith a retry hint (default 1.5). Below it, load only stretches the interval."
+        },
+        "adminRequestsPerSecond": {
+          "type": "integer",
+          "format": "int64",
+          "description": "admin_requests_per_second is the steady request rate the Admin API serves for the tenant\n(default 50). Calls beyond it with the burst used up are refused THROTTLED with a retry hint."
+        },
+        "adminBurst": {
+          "type": "integer",
+          "format": "int64",
+          "description": "admin_burst is how many Admin API requests may arrive at once before the rate applies\n(default 100)."
+        },
+        "usageReportsPerMinute": {
+          "type": "integer",
+          "format": "int64",
+          "description": "usage_reports_per_minute is the steady rate of usage reports the control plane accepts from\none node (default 4). A node over it with its burst used up is refused THROTTLED with a retry\nhint and keeps its windows spooled."
+        },
+        "usageBurst": {
+          "type": "integer",
+          "format": "int64",
+          "description": "usage_burst is how many usage reports one node may send at once before the rate applies\n(default 20)."
         }
       },
       "description": "ControlSettings tunes how a control-plane replica paces the nodes that heartbeat to it.\nHeartbeats are the fleet's steady load: the interval is the main lever, and the replica\nlengthens it by itself when it is busy (backpressure) up to `max_heartbeat_interval`."
@@ -1362,6 +1410,10 @@
         "control": {
           "$ref": "#/definitions/ControlSettings",
           "description": "control tunes the control plane this node runs (leader replica); ignored elsewhere."
+        },
+        "usage": {
+          "$ref": "#/definitions/UsageSettings",
+          "description": "usage tunes the usage accounting of a fleet agent; ignored elsewhere."
         }
       },
       "description": "Whole configuration of one node.",
@@ -1510,6 +1562,10 @@
         "reason": {
           "type": "string",
           "description": "reason is recorded on the release."
+        },
+        "requestId": {
+          "type": "string",
+          "description": "request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID."
         }
       },
       "description": "ReleaseActionRequest is the request for ReleaseAction."
@@ -1800,6 +1856,10 @@
         "reason": {
           "type": "string",
           "description": "reason is recorded on the release."
+        },
+        "requestId": {
+          "type": "string",
+          "description": "request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID."
         }
       },
       "description": "ReleaseActionRequest is the request for ReleaseAction."
@@ -1829,6 +1889,10 @@
         "reason": {
           "type": "string",
           "description": "reason is recorded on the release."
+        },
+        "requestId": {
+          "type": "string",
+          "description": "request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID."
         }
       },
       "description": "ReleaseActionRequest is the request for ReleaseAction."
@@ -2241,6 +2305,17 @@
         }
       },
       "description": "UdpSource receives datagrams; each datagram is cut into events on its own, so a record never\nspans two datagrams. UDP cannot push back: a datagram refused by a full pipeline is counted as\ndropped with reason overflow."
+    },
+    "UsageSettings": {
+      "type": "object",
+      "properties": {
+        "windowSeconds": {
+          "type": "integer",
+          "format": "int64",
+          "description": "window_seconds is the length of one usage window (default 60). It must divide a minute, so\nevery window starts at an aligned time and sits inside one hour."
+        }
+      },
+      "description": "UsageSettings tunes how a fleet agent meters what it receives and sends. Read when the process\nstarts."
     },
     "VrlTransform": {
       "type": "object",

@@ -24,6 +24,10 @@ How a worker joins, in four steps (identical in all three environments):
 3. **The worker starts** knowing only its leader's address and the token. It enrolls, receives its own secret (kept on its disk), and sends heartbeats.
 4. **You publish config** (`fleet apply`: a fragment and a group that selects `role=edge`). The leader grants it to the matching workers on their next heartbeat; they apply it, and report back. A worker that loses the leader keeps running its last config.
 
+## Start and watch on one machine
+
+`scripts/tributary.sh` starts a leader and workers in the background, each with its own log under `target/run/<name>/log`: `start-leader`, `apply-demo`, `start-worker [name]`, `start-data CONFIG`, `send`, `status`, `logs`, `metrics`, `stop all`, `clean`. It prints the admin URL, the metrics URL and the log path of every node; `eval "$(scripts/tributary.sh env)"` sets `TRIBUTARY_ADMIN` and `TRIBUTARY_ADMIN_TOKEN` for the CLI. In Docker use `docker compose logs -f` in `deploy/docker/compose`; in Kubernetes use `kubectl logs -f deploy/tributary-control` and `kubectl port-forward svc/tributary-control 8000:8000`.
+
 ## 1. Command line
 
 One machine, three terminals. The shared key file is the root credential of the fleet: keep it private.

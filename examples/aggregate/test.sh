@@ -9,21 +9,26 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 TARGET="${CARGO_TARGET_DIR:-$ROOT/target}"
-BUILD_LOG="$(cargo build --quiet -p tributary --manifest-path "$ROOT/Cargo.toml" 2>&1)" || { echo "$BUILD_LOG" >&2; echo "FAIL: build" >&2; exit 1; }
-BIN="$TARGET/debug/tributary"
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"; [ -n "${PID:-}" ] && kill "$PID" 2>/dev/null || true' EXIT
-fail() { echo "FAIL: $*" >&2; exit 1; }
+. "$HERE/../lib.sh"
+build_binary
+ex_begin aggregate "The aggregate stage: StatsD timings are rolled up per service into count, sum, max, avg and p95 per window; SIGTERM flushes the open window, so a clean stop loses no rolled-up metric."
+trap '[ -n "${PID:-}" ] && kill "$PID" 2>/dev/null || true' EXIT
 
-"$BIN" validate --config "$HERE/config.yaml" | grep -q '^OK' || fail "config rejected"
+step "validate the config"
+show_cmd "tributary validate --config examples/aggregate/config.yaml"
+"$BIN" validate --config "$HERE/config.yaml" | tee "$WORK/validate.out" | grep -q '^OK' || fail "config rejected"
+note "$(cat "$WORK/validate.out")"
 sed -e "s|127.0.0.1:9464|127.0.0.1:0|" -e "s|127.0.0.1:8125|127.0.0.1:0|" -e "s|window: 10s|window: 3600s|" \
   -e "s|/tmp/tributary-aggregate.ndjson|$WORK/out.ndjson|" "$HERE/config.yaml" > "$WORK/run.yaml"
+step "start the node (the window is stretched to 3600 s, so only the shutdown flush can emit the roll-ups)"
+show_cmd "tributary run --config examples/aggregate/config.yaml"
 mkfifo "$WORK/stdout"
 "$BIN" run --config "$WORK/run.yaml" > "$WORK/stdout" 2> "$WORK/stderr" &
 PID=$!
 exec 3< "$WORK/stdout"
 SD=""; METRICS=""
 while read -r line <&3; do
+  echo "$line" >> "$WORK/node.out"
   case "$line" in
     *statsd=*)  SD="${line##*statsd=}";;
     *metrics=*) METRICS="${line##*metrics=}";;
@@ -31,6 +36,13 @@ while read -r line <&3; do
   esac
 done
 [ -n "$SD" ] && [ -n "$METRICS" ] || fail "node did not report its addresses"
+note "node log lines: $(tr '\n' ' ' < "$WORK/node.out")"
+note "StatsD UDP $SD, metrics http://$METRICS/metrics, node log $WORK/stderr"
+metrics_table "http://$METRICS/metrics"
+
+step "send 103 StatsD timings: api 10 ms and 30 ms, web 5 ms, and bulk 1..100 ms (exact p95 is 95)"
+note "latency:10|ms|#service:api   latency:30|ms|#service:api   latency:5|ms|#service:web   latency:1..100|ms|#service:bulk"
+T0="$(now)"
 
 python3 -I - "${SD%:*}" "${SD##*:}" <<'PY' || fail "could not send"
 import socket, sys
@@ -46,12 +58,22 @@ for _ in $(seq 1 600); do
   python3 -I -c 'import select; select.select([], [], [], 0.05)'
 done
 
+T1="$(now)"
+step "read the metrics: the 103 timings were absorbed by the aggregate stage (counted as dropped with reason=aggregated, then emitted as roll-ups)"
+metrics_table "http://$METRICS/metrics" 'events_(received|sent|dropped)_total'
+rate_line "timings absorbed" 103 "$(python3 -I -c "print(max($T1-$T0,0.001))")"
+step "stop the node with SIGTERM"
 kill -TERM "$PID"
 STOPPED=0
 while read -r line <&3; do [ "$line" = "stopped cleanly" ] && STOPPED=1; done
 wait "$PID" || fail "node exit code $?"
+PID=""
 [ "$STOPPED" = 1 ] || fail "no clean stop"
 
+step "check the roll-ups written at shutdown"
+note "one roll-up as delivered:"
+grep -m1 request_latency_avg "$WORK/out.ndjson" | show_json
+note "roll-ups written: $(wc -l < "$WORK/out.ndjson" | tr -d ' ') (count, sum, max, avg, p95 per service) from 103 timings"
 python3 -I - "$WORK/out.ndjson" <<'PY' || fail "rolled-up metrics"
 import json, sys
 rows = [json.loads(l) for l in open(sys.argv[1])]
@@ -72,4 +94,4 @@ for k in [k for k in got if k[0] == "request_latency_p95"]:
     assert low * 0.99 <= got.pop(k) <= high * 1.01, k
 assert got == want, got
 PY
-echo "PASS aggregate: 103 StatsD timings rolled up per service (count, sum, max, avg, p95) and flushed on SIGTERM, clean drain"
+pass "103 StatsD timings rolled up per service (count, sum, max, avg, p95) and flushed on SIGTERM, clean drain"

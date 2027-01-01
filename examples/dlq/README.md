@@ -47,3 +47,9 @@ Full walkthrough: [use cases](../../docs/use-cases.md#dead-letters-and-replay).
 ## Docs
 
 [Dead letters](../../docs/configuration.md#dead-letters), [inspect and replay](../../docs/operations.md#dead-letter-files-inspect-and-replay), [retry](../../docs/configuration.md#retry), [use cases](../../docs/use-cases.md#dead-letters-and-replay).
+
+## Run it yourself
+
+- The whole example, narrated (each step, request, response and metrics are printed): `bash examples/dlq/test.sh`. Its logs and outputs stay in `target/examples/dlq/`; `QUIET=1` prints one line.
+- For the leader and a worker in separate terminals: `scripts/tributary.sh start-leader`, `scripts/tributary.sh apply-demo`, `scripts/tributary.sh start-worker`, then `scripts/tributary.sh logs` and `scripts/tributary.sh status`. Stop with `scripts/tributary.sh stop all`.
+- All examples: `examples/test_all.sh` (`--list`, `--resume`). See [getting started](../../docs/getting-started.md).

@@ -40,6 +40,20 @@ groups:
         annotations:
           summary: "{{ $labels.stage }} has more than 100000 events queued"
           description: "The durable queue is filling faster than the sink drains it."
+      - alert: TributaryNodeBusy
+        expr: sum by (stage) (rate(tributary_sink_write_duration_seconds_sum[5m])) > 0.9
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.stage }} is busy more than 90% of the time"
+          description: "The destination is the bottleneck; run `tributary top` to compare it with the other stages."
+      - alert: TributaryRuntimeStarved
+        expr: histogram_quantile(0.99, sum by (le) (rate(tributary_runtime_poll_delay_seconds_bucket[5m]))) > 0.05
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "The async runtime wakes timers more than 50 ms late"
+          description: "Every worker is busy (CPU-bound transforms or blocking calls); run `tributary top` and check the node's CPU."
   - name: tributary-fleet
     rules:
       - alert: TributaryAgentsRefused
@@ -63,6 +77,13 @@ groups:
         annotations:
           summary: "Job attempts are failing permanently"
           description: "Read `tributary fleet job-results ID`, then `job-retry` once fixed."
+      - alert: TributaryLeaderSaturated
+        expr: sum(rate(tributary_fleet_heartbeats_throttled_total[5m])) > 0 or sum(rate(tributary_leader_heartbeat_duration_seconds_sum[5m])) > 0.8
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "A control-plane replica is shedding or nearly saturated by heartbeats"
+          description: "Agents back off and keep running; add replicas or raise control.heartbeatInterval."
   - name: tributary-control-plane
     rules:
       - alert: TributaryAdminErrors
@@ -95,3 +116,33 @@ groups:
         annotations:
           summary: "A {{ $labels.child_kind }} was restarted 3 or more times in 15 minutes"
           description: "Restarts recover from a one-off failure; repeated ones mean a bug or a bad input."
+  - name: tributary-usage
+    rules:
+      - alert: TributaryUsageSpoolOld
+        expr: max by (instance) (tributary_usage_spool_age_seconds) > 900
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "A node holds usage windows the control plane has not acknowledged for over 15 minutes"
+          description: "The node cannot deliver usage: check its connection to the leader. Windows are kept for 7 days and arrive in their own minutes when it recovers."
+      - alert: TributaryUsageDropped
+        expr: sum by (reason) (increase(tributary_usage_windows_dropped_total[1h])) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "Usage windows were discarded ({{ $labels.reason }})"
+          description: "spool_full means a node was disconnected longer than its spool holds; rejected means the leader refused windows (wrong tenant or misaligned); corrupt means unreadable spool data. Billing for those windows is lost."
+      - alert: TributaryUsageLateWindows
+        expr: |
+          sum(increase(tributary_usage_windows_late_total{bucket!="on_time"}[1h]))
+            / sum(increase(tributary_usage_windows_late_total[1h])) > 0.2
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "More than 20% of usage windows arrive over 5 minutes after they closed"
+          description: "Nodes are connecting late or the leader was down. Totals stay correct (windows are stored in their own minute); recent minutes may look incomplete."
+      - alert: TributaryUsageClockSkew
+        expr: sum(increase(tributary_usage_clock_skew_total[1h])) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "A node's clock differs from the control plane's by more than 5 minutes"
+          description: "Windows are stored under the node's time, never rewritten: a node with a wrong clock files its usage in the wrong minutes. Fix its time source."

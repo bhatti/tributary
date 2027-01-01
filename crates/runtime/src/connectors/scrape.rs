@@ -11,12 +11,12 @@
 //! counters in it are cumulative, so a missed round loses resolution, not totals.
 
 use super::out::{now_nanos, Out};
-use super::prometheus_text::{parse, Kind as SampleKind, Sample};
 use crate::adapters::source::BatchSink;
 use crate::telemetry::{events_dropped, events_in, source_scrape};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
+use tributary_kernel::prometheus_text::{parse, Kind as SampleKind, Sample};
 use tributary_kernel::DropReason;
 use tributary_proto::event::v1::{metric::Kind, value::Kind as ValueKind, Event, Metric, Value};
 
@@ -149,7 +149,7 @@ pub(crate) async fn run(source: String, settings: Settings, sink: Arc<dyn BatchS
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connectors::prometheus_text::parse;
+    use tributary_kernel::prometheus_text::parse;
 
     #[test]
     fn a_sample_becomes_a_metric_event_with_labels_and_the_target() {

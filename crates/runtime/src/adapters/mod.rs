@@ -4,6 +4,7 @@
 
 pub(crate) mod actor_link;
 pub mod fleet;
+pub(crate) mod fleet_metrics;
 pub mod gateway_token;
 pub(crate) mod http_encode;
 pub mod otlp;

@@ -13,6 +13,7 @@
 
 mod access;
 pub mod admin;
+pub mod apierr;
 mod audit;
 pub mod catalog;
 mod digest;
@@ -20,13 +21,17 @@ pub mod identity;
 pub mod jobs;
 mod leader;
 pub mod leader_jobs;
+mod listing;
 mod log;
 pub mod mount;
 mod pacer;
+pub mod quota;
 pub mod release;
 pub mod rest;
 mod rollouts;
 mod snapshot;
+mod sorted;
+pub mod usage;
 
 pub use digest::sha256_hex;
 pub use leader::{Leader, LeaderError, LeaderOptions};

@@ -10,14 +10,22 @@
 //! `tributary_sink_queued_events{stage}` (gauge, events accepted and not yet delivered or dropped).
 //! `tributary_bytes_received_total{stage}` and `tributary_bytes_sent_total{stage}` count the bytes
 //! (node encoding) accepted by sources and delivered by sinks: the usage accounting series.
+//! `tributary_stage_process_duration_seconds{stage}` (histogram) is the time a pipeline spent
+//! transforming one batch: its `_sum` rate is the stage's busy fraction (saturation).
+//! `tributary_sink_queue_age_seconds{stage}` (gauge) is the age of the batch the sink last tried
+//! (0 when the queue is empty), `tributary_source_rejected_total{source,reason}` counts batches a
+//! source had to refuse (`busy`, `shutting_down`), and `tributary_runtime_poll_delay_seconds`
+//! (histogram) is how late the async runtime wakes a timer (event-loop lag).
 //! `tributary_build_info{version}` is always 1. Naming follows the Prometheus/OpenMetrics
 //! conventions: `_total` counters, base units in the name, bounded label values.
 
-use crate::otlp_metrics::{Fanout, OtlpExport, OtlpExportError, DURATION_BUCKETS};
+use crate::otlp_metrics::{
+    Fanout, OtlpExport, OtlpExportError, DURATION_BUCKETS, DURATION_SUFFIXES,
+};
 use metrics::{counter, gauge, histogram};
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
 use std::sync::Mutex;
-use tributary_kernel::{drop_label, DropReason};
+use tributary_kernel::{drop_label, DropReason, DROP_REASONS};
 
 /// Handle that renders the scrape text.
 pub type MetricsHandle = PrometheusHandle;
@@ -40,13 +48,13 @@ pub fn install_metrics_with(otlp: Option<&OtlpExport>) -> Result<MetricsHandle, 
     if let Some(h) = installed.as_ref() {
         return Ok(h.clone());
     }
-    let prom = PrometheusBuilder::new()
-        .set_buckets_for_metric(
-            Matcher::Suffix("_duration_seconds".to_owned()),
-            &DURATION_BUCKETS,
-        )
-        .expect("bucket list is non-empty")
-        .build_recorder();
+    let mut builder = PrometheusBuilder::new();
+    for suffix in DURATION_SUFFIXES {
+        builder = builder
+            .set_buckets_for_metric(Matcher::Suffix(suffix.to_owned()), &DURATION_BUCKETS)
+            .expect("bucket list is non-empty");
+    }
+    let prom = builder.build_recorder();
     let handle = prom.handle();
     let fanout = Fanout::new(prom, otlp)?;
     // A second recorder would be a startup bug; fail loudly rather than lose metrics.
@@ -70,7 +78,9 @@ pub(crate) fn events_out(stage: &str, n: u64) {
 }
 
 /// Bytes of accepted events at a stage: the size of the batches in the node's own encoding,
-/// the same for every source and sink so usage is comparable across protocols.
+/// the same for every source and sink so usage is comparable across protocols. The label is
+/// allocated per batch, like every counter here: the cost is per batch, not per event, and a
+/// per-stage handle cache is the follow-up if the benchmark ever shows it.
 pub(crate) fn bytes_in(stage: &str, n: usize) {
     counter!("tributary_bytes_received_total", "stage" => stage.to_owned()).increment(n as u64);
 }
@@ -113,6 +123,66 @@ pub(crate) fn source_file_truncated(source: &str) {
 pub(crate) fn source_checkpoint_error(source: &str) {
     counter!("tributary_source_checkpoint_errors_total", "source" => source.to_owned())
         .increment(1);
+}
+
+/// A pipeline spent `seconds` transforming one batch.
+pub(crate) fn stage_processed(stage: &str, seconds: f64) {
+    histogram!("tributary_stage_process_duration_seconds", "stage" => stage.to_owned())
+        .record(seconds);
+}
+
+/// Age of the batch a sink last tried to deliver; 0 once its queue is empty.
+pub(crate) fn sink_queue_age(stage: &str, seconds: f64) {
+    gauge!("tributary_sink_queue_age_seconds", "stage" => stage.to_owned()).set(seconds);
+}
+
+/// Why a source refused a batch (a closed set: `busy`, `shutting_down`).
+pub(crate) fn source_rejected(source: &str, reason: &'static str) {
+    counter!("tributary_source_rejected_total", "source" => source.to_owned(), "reason" => reason)
+        .increment(1);
+}
+
+/// Series of a stage that should exist from its first moment, so a rate over the first interval is
+/// exact: counters at zero, gauges at zero.
+pub(crate) fn stage_started(stage: &str) {
+    for reason in DROP_REASONS {
+        counter!("tributary_events_dropped_total", "stage" => stage.to_owned(), "reason" => drop_label(reason)).increment(0);
+    }
+    counter!("tributary_events_received_total", "stage" => stage.to_owned()).increment(0);
+    counter!("tributary_events_sent_total", "stage" => stage.to_owned()).increment(0);
+    counter!("tributary_events_dead_lettered_total", "stage" => stage.to_owned()).increment(0);
+}
+
+/// A source's rejection counters at zero, one per reason.
+pub(crate) fn source_started(source: &str) {
+    for reason in ["busy", "shutting_down"] {
+        counter!("tributary_source_rejected_total", "source" => source.to_owned(), "reason" => reason).increment(0);
+    }
+}
+
+/// Samples how late the runtime wakes a timer and records it as
+/// `tributary_runtime_poll_delay_seconds`: with every worker busy, a timer fires after its
+/// deadline, and the difference is the queueing delay every task on the runtime sees.
+pub(crate) fn spawn_poll_delay_sampler() -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(POLL_DELAY_PERIOD);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        tick.tick().await; // the first tick is immediate
+        loop {
+            let due = tokio::time::Instant::now() + POLL_DELAY_PERIOD;
+            tick.tick().await;
+            histogram!("tributary_runtime_poll_delay_seconds")
+                .record(late_by(due, tokio::time::Instant::now()));
+        }
+    })
+}
+
+/// How often the runtime's timer lag is sampled.
+const POLL_DELAY_PERIOD: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Seconds `woke` is after `due`, never negative.
+fn late_by(due: tokio::time::Instant, woke: tokio::time::Instant) -> f64 {
+    woke.saturating_duration_since(due).as_secs_f64()
 }
 
 pub(crate) fn sink_retry(stage: &str) {
@@ -175,4 +245,17 @@ pub(crate) fn supervisor_restart(kind: tributary_proto::runtime::prv::ChildKind)
 pub(crate) fn supervisor_gave_up(kind: tributary_proto::runtime::prv::ChildKind) {
     counter!("tributary_supervisor_gave_up_total", "child_kind" => child_kind_label(kind))
         .increment(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn lateness_is_the_time_after_the_deadline_and_never_negative() {
+        let due = tokio::time::Instant::now();
+        assert_eq!(late_by(due, due + Duration::from_millis(30)), 0.03);
+        assert_eq!(late_by(due + Duration::from_secs(1), due), 0.0);
+    }
 }

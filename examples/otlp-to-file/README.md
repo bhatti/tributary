@@ -16,3 +16,11 @@ wc -l /tmp/tributary-demo.ndjson                            # 2000 lines, env=pr
 ```
 
 Automated version: `bash examples/otlp-to-file/test.sh` (also run by `make test-examples`). Docs: [testing](../../docs/testing.md), [design rules](../../docs/design-rules.md).
+
+## Run it yourself
+
+- The whole example, narrated (each step, request, response and metrics are printed): `bash examples/otlp-to-file/test.sh`. Its logs and outputs stay in `target/examples/otlp-to-file/`; `QUIET=1` prints one line.
+- Start the node alone and read its log and metrics: `scripts/tributary.sh start-data examples/otlp-to-file/config.yaml`, then `scripts/tributary.sh logs data-1` and `scripts/tributary.sh metrics data-1`. Send data as the script does (`tributary send-test --endpoint http://<otlp address from the log> --count 1000`). Stop with `scripts/tributary.sh stop all`.
+- All examples: `examples/test_all.sh` (`--list`, `--resume`). See [getting started](../../docs/getting-started.md).
+
+Step 5 sends load in the background and runs `tributary top`, asserting it marks the busiest stage as the bottleneck.

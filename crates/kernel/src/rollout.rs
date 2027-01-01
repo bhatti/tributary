@@ -287,7 +287,7 @@ fn advance(state: &mut RolloutState, policy: &RolloutPolicy, now_ms: u64, totals
     let (applied, failed) = (totals.applied as usize, totals.failed as usize);
     let gate = policy.health_gate.unwrap_or_default();
     let total_tried = applied + failed;
-    if failed > 0 && failed * 100 > gate.max_failed_percent as usize * total_tried {
+    if failed * 100 > gate.max_failed_percent as usize * total_tried {
         set_phase(state, RolloutPhase::RolloutPhaseHalted, now_ms);
         return;
     }
@@ -695,5 +695,264 @@ mod tests {
                 prop_assert!(granted <= limit as usize);
             }
         }
+    }
+
+    /// Test vectors of the FNV-1a 64-bit hash, from its specification.
+    #[test]
+    fn the_hash_matches_the_published_fnv1a_vectors() {
+        assert_eq!(fnv1a(""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fnv1a("a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(fnv1a("foobar"), 0x8594_4171_f739_67e8);
+    }
+
+    #[test]
+    fn a_node_lives_in_the_shard_of_its_hash_and_zero_shards_means_one() {
+        // 0xaf63dc4c8601ec8c % 64 = 12 and 0x85944171f73967e8 % 10 = 8, from arbitrary-precision arithmetic.
+        assert_eq!(shard_of("a", 64), 12);
+        assert_eq!(shard_of("foobar", 10), 8);
+        assert_eq!(shard_of("foobar", 0), 0);
+        assert_eq!(shard_of("foobar", 1), 0);
+    }
+
+    fn canary(percent: u32) -> RolloutPolicy {
+        RolloutPolicy {
+            strategy: Some(Strategy::Canary(Canary {
+                percent,
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+    }
+
+    fn in_canary(policy: &RolloutPolicy, id: &str) -> bool {
+        let (attrs, state) = (NodeAttributes::default(), report("v1", None));
+        is_canary(
+            policy,
+            &NodeView {
+                id,
+                attributes: &attrs,
+                state: &state,
+                desired_sha256: "v2",
+            },
+        )
+    }
+
+    /// A node is in the canary when its hash modulo 100 is below the percent: "a" hashes to 96,
+    /// "node-1" to 43 and "node-2" to 54, worked from the FNV-1a vectors.
+    #[test]
+    fn the_canary_cohort_is_the_nodes_whose_hash_is_under_the_percent() {
+        assert!(!in_canary(&canary(96), "a"));
+        assert!(in_canary(&canary(97), "a"));
+        assert!(!in_canary(&canary(43), "node-1"));
+        assert!(in_canary(&canary(44), "node-1"));
+        assert!(in_canary(&canary(100), "node-2"));
+        // 0% means the default of 5%: a hash of 4 is in, 5 is out.
+        assert_eq!(percent_of(&Canary::default()), 5);
+        assert_eq!(
+            percent_of(&Canary {
+                percent: 40,
+                ..Default::default()
+            }),
+            40
+        );
+        assert!(!in_canary(&canary(0), "node-1"));
+    }
+
+    fn rolling_policy(percent: u32, max_concurrent: u32) -> RolloutPolicy {
+        RolloutPolicy {
+            strategy: Some(Strategy::Rolling(Rolling {
+                max_unavailable_percent: percent,
+                max_concurrent,
+                pause_between_batches: None,
+            })),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_concurrency_limit_is_a_percent_of_known_nodes_rounded_up_and_at_least_one() {
+        let st = start("r", "v2", &rolling_policy(30, 0), T0);
+        assert_eq!(limit(&st, &rolling_policy(30, 0), 10), 3);
+        assert_eq!(limit(&st, &rolling_policy(30, 0), 7), 3); // 2.1 rounds up
+        assert_eq!(limit(&st, &rolling_policy(30, 0), 0), 1);
+        assert_eq!(limit(&st, &rolling_policy(30, 2), 10), 2, "the cap wins");
+        assert_eq!(
+            limit(&st, &rolling_policy(30, 9), 10),
+            3,
+            "the percent wins"
+        );
+        // Unset means 10%.
+        assert_eq!(limit(&st, &rolling_policy(0, 0), 100), 10);
+        let all = RolloutPolicy {
+            strategy: Some(Strategy::AllAtOnce(Default::default())),
+            ..Default::default()
+        };
+        assert_eq!(limit(&st, &all, 10), usize::MAX);
+    }
+
+    #[test]
+    fn a_canary_rollout_is_unlimited_while_canarying_and_rolling_after() {
+        let pol = RolloutPolicy {
+            strategy: Some(Strategy::Canary(Canary {
+                then: Some(Rolling {
+                    max_unavailable_percent: 30,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let mut st = start("r", "v2", &pol, T0);
+        st.phase = RolloutPhase::RolloutPhaseCanary as i32;
+        assert_eq!(limit(&st, &pol, 10), usize::MAX);
+        st.phase = RolloutPhase::RolloutPhaseRolling as i32;
+        assert_eq!(limit(&st, &pol, 10), 3);
+    }
+
+    fn gated(max_failed_percent: u32) -> RolloutPolicy {
+        RolloutPolicy {
+            health_gate: Some(tributary_proto::fleet::v1::HealthGate {
+                max_failed_percent,
+                min_healthy_time: None,
+            }),
+            ..rolling_policy(100, 0)
+        }
+    }
+
+    fn phase_after(applied: u64, failed: u64, max_failed_percent: u32) -> RolloutPhase {
+        let pol = gated(max_failed_percent);
+        let mut st = start("r", "v2", &pol, T0);
+        st.phase = RolloutPhase::RolloutPhaseRolling as i32;
+        let totals = Totals {
+            known: applied + failed + 5,
+            applied,
+            failed,
+            ..Default::default()
+        };
+        advance(&mut st, &pol, T0, &totals);
+        phase_of(&st)
+    }
+
+    /// The gate halts when failures exceed the percent of the nodes tried, strictly.
+    #[test]
+    fn the_health_gate_halts_only_above_its_percent_of_the_nodes_tried() {
+        let halted = RolloutPhase::RolloutPhaseHalted;
+        assert_ne!(phase_after(1, 1, 50), halted, "50% failed is at the limit");
+        assert_eq!(phase_after(1, 2, 50), halted);
+        assert_eq!(phase_after(0, 1, 50), halted);
+        assert_ne!(phase_after(9, 1, 10), halted, "10% failed is at the limit");
+        assert_eq!(phase_after(8, 1, 10), halted);
+        assert_eq!(
+            phase_after(5, 1, 0),
+            halted,
+            "no failures are tolerated at 0%"
+        );
+        assert_ne!(phase_after(5, 0, 0), halted);
+    }
+
+    #[test]
+    fn a_rollout_with_no_known_nodes_is_not_complete() {
+        let pol = rolling_policy(100, 0);
+        let mut st = start("r", "v2", &pol, T0);
+        st.phase = RolloutPhase::RolloutPhaseRolling as i32;
+        advance(&mut st, &pol, T0, &Totals::default());
+        assert_eq!(phase_of(&st), RolloutPhase::RolloutPhaseRolling);
+        let done = Totals {
+            known: 3,
+            applied: 3,
+            ..Default::default()
+        };
+        advance(&mut st, &pol, T0, &done);
+        assert_eq!(phase_of(&st), RolloutPhase::RolloutPhaseComplete);
+    }
+
+    #[test]
+    fn baking_ends_exactly_when_the_bake_time_has_passed() {
+        let pol = RolloutPolicy {
+            strategy: Some(Strategy::Canary(Canary {
+                bake_time: Some(prost_types::Duration {
+                    seconds: 5,
+                    nanos: 0,
+                }),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let mut st = start("r", "v2", &pol, T0);
+        st.phase = RolloutPhase::RolloutPhaseBaking as i32;
+        st.phase_started = Some(at(T0));
+        advance(&mut st, &pol, T0 + 4_999, &Totals::default());
+        assert_eq!(phase_of(&st), RolloutPhase::RolloutPhaseBaking);
+        advance(&mut st, &pol, T0 + 5_000, &Totals::default());
+        assert_eq!(phase_of(&st), RolloutPhase::RolloutPhaseRolling);
+    }
+
+    #[test]
+    fn time_conversions_keep_milliseconds_and_defaults() {
+        assert_eq!(at(1_500).nanos, 500_000_000);
+        assert_eq!(at(1_500).seconds, 1);
+        assert_eq!(
+            millis(Some(&Timestamp {
+                seconds: 1,
+                nanos: 500_000_000
+            })),
+            1_500
+        );
+        assert_eq!(millis(None), 0);
+        let d = |seconds, nanos| prost_types::Duration { seconds, nanos };
+        let default = Duration::from_secs(9);
+        assert_eq!(
+            duration_of(Some(&d(0, 0)), default),
+            default,
+            "zero means unset"
+        );
+        assert_eq!(duration_of(None, default), default);
+        assert_eq!(duration_of(Some(&d(1, 0)), default), Duration::from_secs(1));
+        assert_eq!(
+            duration_of(Some(&d(0, 5)), default),
+            Duration::from_nanos(5)
+        );
+        assert_eq!(duration_of(Some(&d(2, 5)), default), Duration::new(2, 5));
+        assert_eq!(
+            duration_of(Some(&d(0, -5)), default),
+            default,
+            "negative is unset"
+        );
+    }
+
+    fn after_apply(last: Option<(&str, ApplyStatus)>) -> i32 {
+        let mut entry = NodeRollout::default();
+        let (attrs, state) = (NodeAttributes::default(), report("v1", last));
+        let node = NodeView {
+            id: "n",
+            attributes: &attrs,
+            state: &state,
+            desired_sha256: "v2",
+        };
+        record(&mut entry, &node, T0);
+        entry.status
+    }
+
+    /// Only a rejection or rollback of the version being rolled out marks a node failed.
+    #[test]
+    fn a_node_fails_only_for_its_own_failed_apply_of_the_target() {
+        let failed = NodeStep::NodeStepFailed as i32;
+        assert_eq!(
+            after_apply(Some(("v2", ApplyStatus::ApplyStatusRejected))),
+            failed
+        );
+        assert_eq!(
+            after_apply(Some(("v2", ApplyStatus::ApplyStatusRolledBack))),
+            failed
+        );
+        assert_ne!(
+            after_apply(Some(("v1", ApplyStatus::ApplyStatusRejected))),
+            failed
+        );
+        assert_ne!(
+            after_apply(Some(("v2", ApplyStatus::ApplyStatusApplied))),
+            failed
+        );
+        assert_ne!(after_apply(None), failed);
     }
 }

@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+syntax = "proto3";
+
+package tributary.fleet.prv;
+
+import "buf/validate/validate.proto";
+import "google/protobuf/timestamp.proto";
+import "protoc-gen-openapiv2/options/annotations.proto";
+
+option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
+  info: {
+    title: "Tributary Usage Messages"
+    version: "1.0"
+    description: "Usage windows an agent sends to the control plane and the objects the control plane stores. Internal protocol; the public read API is UsageService."
+  }
+};
+
+// UsageKind is what a window counts.
+enum UsageKind {
+  // USAGE_KIND_UNSPECIFIED is never sent.
+  USAGE_KIND_UNSPECIFIED = 0;
+  // USAGE_KIND_SOURCE_RECEIVED counts events and bytes a source accepted.
+  USAGE_KIND_SOURCE_RECEIVED = 1;
+  // USAGE_KIND_SINK_SENT counts events and bytes a sink delivered.
+  USAGE_KIND_SINK_SENT = 2;
+  // USAGE_KIND_DROPPED counts events a stage discarded, by reason (no bytes).
+  USAGE_KIND_DROPPED = 3;
+  // USAGE_KIND_DEAD_LETTERED counts events a sink gave up on and wrote to the dead-letter file.
+  USAGE_KIND_DEAD_LETTERED = 4;
+}
+
+// UsageDimension says what one window row measures: adding a measure is a new kind.
+message UsageDimension {
+  // kind is what is counted.
+  UsageKind kind = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // stage is the source or sink stage, for example source:web.
+  string stage = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 128
+  }];
+  // reason is the drop reason; empty unless kind is DROPPED.
+  string reason = 3 [(buf.validate.field).string.max_len = 64];
+}
+
+// UsageWindow is what one dimension counted during one closed window of one process run. The
+// agent owns the window identity (epoch, window_start, dimension); nobody rewrites it.
+message UsageWindow {
+  // epoch is a ULID created when the process started or its counters were reset; counters in a
+  // window are deltas within one epoch, so a restart never mixes with the run before it.
+  string epoch = 1 [(buf.validate.field).string.pattern = "^[0-9A-HJKMNP-TV-Z]{26}$"];
+  // window_start is the aligned start of the window (a multiple of window_seconds), in the
+  // node's clock. Between 2020-01-01 and 2100-01-01; the control plane also refuses a start more
+  // than a day after it received the report.
+  google.protobuf.Timestamp window_start = 2 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).timestamp = {
+      gte: {seconds: 1577836800}
+      lt: {seconds: 4102444800}
+    }
+  ];
+  // window_seconds is the window length; it divides a minute.
+  uint32 window_seconds = 3 [(buf.validate.field).uint32 = {
+    in: [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      10,
+      12,
+      15,
+      20,
+      30,
+      60
+    ]
+  }];
+  // dimension is what was measured.
+  UsageDimension dimension = 4 [(buf.validate.field).required = true];
+  // events is the number of events counted in the window.
+  uint64 events = 5 [(buf.validate.field).uint64.lte = 9223372036854775807];
+  // bytes is the number of bytes counted in the window (node encoding).
+  uint64 bytes = 6 [(buf.validate.field).uint64.lte = 9223372036854775807];
+}
+
+// UsageReport is a batch of closed windows from one node, sent over the fleet actor.
+message UsageReport {
+  // report_id is a ULID for logs; the stored object's key comes from the content, so a resend
+  // after a lost acknowledgement maps to the same object.
+  string report_id = 1 [(buf.validate.field).string.pattern = "^[0-9A-HJKMNP-TV-Z]{26}$"];
+  // tenant is the tenant the node bills to; the control plane rejects a report for another one.
+  string tenant = 2 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9-]{0,62}$"];
+  // node_sent_at is the node's clock when it sent the report, to measure clock skew.
+  google.protobuf.Timestamp node_sent_at = 3 [
+    (buf.validate.field).required = true,
+    (buf.validate.field).timestamp = {
+      gte: {seconds: 1577836800}
+      lt: {seconds: 4102444800}
+    }
+  ];
+  // windows are the closed windows, oldest first.
+  repeated UsageWindow windows = 4 [(buf.validate.field).repeated = {
+    min_items: 1
+    max_items: 1000
+  }];
+}
+
+// UsageRejectReason says why windows were refused.
+enum UsageRejectReason {
+  // USAGE_REJECT_REASON_UNSPECIFIED is never sent.
+  USAGE_REJECT_REASON_UNSPECIFIED = 0;
+  // USAGE_REJECT_REASON_TENANT_MISMATCH means the report names a tenant other than the node's.
+  USAGE_REJECT_REASON_TENANT_MISMATCH = 1;
+  // USAGE_REJECT_REASON_MISALIGNED means window_start is not a multiple of window_seconds.
+  USAGE_REJECT_REASON_MISALIGNED = 2;
+  // USAGE_REJECT_REASON_OUT_OF_RANGE means window_start is more than a day after the control
+  // plane received the report (the lower bound is enforced by the message validation).
+  USAGE_REJECT_REASON_OUT_OF_RANGE = 3;
+}
+
+// UsageRejection counts the windows refused for one reason.
+message UsageRejection {
+  // reason is why they were refused.
+  UsageRejectReason reason = 1 [(buf.validate.field).enum = {
+    defined_only: true
+    not_in: [0]
+  }];
+  // windows is how many.
+  uint32 windows = 2 [(buf.validate.field).uint32.lte = 1000];
+}
+
+// UsageAck answers a UsageReport after every accepted window is durable in the object store. The
+// agent deletes its spooled copy of every window in the report, accepted or not: a refused window
+// would be refused again.
+message UsageAck {
+  // report_id echoes the report.
+  string report_id = 1 [(buf.validate.field).string.pattern = "^[0-9A-HJKMNP-TV-Z]{26}$"];
+  // stored is how many windows were written now.
+  uint32 stored = 2 [(buf.validate.field).uint32.lte = 1000];
+  // duplicate is how many windows were already stored (a resend).
+  uint32 duplicate = 3 [(buf.validate.field).uint32.lte = 1000];
+  // rejections counts the refused windows by reason.
+  repeated UsageRejection rejections = 4 [(buf.validate.field).repeated.max_items = 8];
+}
+
+// UsageObject is what the control plane stores: the windows of one report that fall in one hour,
+// with the identity the control plane vouches for. window times are the node's and never changed;
+// received_at is the control plane's own clock.
+message UsageObject {
+  // report_id is the report these windows arrived in.
+  string report_id = 1 [(buf.validate.field).string.pattern = "^[0-9A-HJKMNP-TV-Z]{26}$"];
+  // node_id is the authenticated sender.
+  string node_id = 2 [(buf.validate.field).string = {
+    min_len: 1
+    max_len: 256
+  }];
+  // tenant is the tenant of the store the object lives in.
+  string tenant = 3 [(buf.validate.field).string.pattern = "^[a-z][a-z0-9-]{0,62}$"];
+  // group is the primary group of the node when the report arrived (assigned by the control
+  // plane, never claimed by the node); empty when no group selects the node.
+  string group = 4 [(buf.validate.field).string.max_len = 63];
+  // received_at is the control plane's time of receipt.
+  google.protobuf.Timestamp received_at = 5 [(buf.validate.field).required = true];
+  // node_sent_at is the node's time of sending.
+  google.protobuf.Timestamp node_sent_at = 6 [(buf.validate.field).required = true];
+  // windows are the windows, oldest first, all in one hour.
+  repeated UsageWindow windows = 7 [(buf.validate.field).repeated.max_items = 1000];
+}
+
+// UsageCursor is the cursor of a ListUsage page token (see PageToken): the row a page ended at.
+message UsageCursor {
+  reserved 1;
+  reserved "query_hash";
+  // group is the group of the last row.
+  string group = 2 [(buf.validate.field).string.max_len = 63];
+  // node is the node of the last row.
+  string node = 3 [(buf.validate.field).string.max_len = 256];
+  // stage is the stage of the last row.
+  string stage = 4 [(buf.validate.field).string.max_len = 128];
+  // kind is the kind of the last row.
+  UsageKind kind = 5 [(buf.validate.field).enum.defined_only = true];
+  // reason is the reason of the last row.
+  string reason = 6 [(buf.validate.field).string.max_len = 64];
+  // time_ms is the time column of the last row (0 when not grouped by time).
+  uint64 time_ms = 7 [(buf.validate.field).uint64.lte = 9223372036854775807];
+}

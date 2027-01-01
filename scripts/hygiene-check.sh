@@ -8,6 +8,8 @@
 #   no-ipc        no ad-hoc IPC (process spawning, raw TcpStream) outside adapter crates
 #   no-global     no `static mut` or `lazy_static` in product code (design rules: no global state)
 #   dep-rule      *-model crates have no I/O dependencies
+#   one-copy      one reload path (the generation swap and the SIGHUP handler), one jitter source for
+#                 retries, no uuid, no RequestContext::internal() (each pattern has no match today)
 # The deny-list lives OUTSIDE the repo (it names private terms):
 #   FORBIDDEN_TERMS_FILE (default: $HOME/.config/tributary/forbidden-terms.txt)
 # Product dirs scanned: crates apps proto deploy tests docs scripts (planning docs are exempt).
@@ -75,6 +77,24 @@ while IFS= read -r toml; do
     fi;;
   esac
 done < <(find crates -name Cargo.toml -not -path '*/fixtures/*' 2>/dev/null)
+
+# one copy: a pattern that may appear only in the listed files; a match anywhere else is a second
+# copy of that mechanism (docs/design-rules.md, "One mechanism per concern").
+only_in() { # DESCRIPTION REGEX ALLOWED_PATH...
+  local what="$1" re="$2"; shift 2
+  while IFS= read -r f; do
+    case "$f" in *.rs) ;; *) continue;; esac
+    local ok=0 a
+    for a in "$@"; do [ "$f" = "$a" ] && ok=1; done
+    [ "$ok" = 1 ] && continue
+    grep -nE "$re" "$f" >/dev/null && report one-copy "$f: $what (allowed only in: $*)"
+  done < <(scan_files)
+}
+only_in "a generation swap: reload is blue/green in one place" 'ArcSwap' crates/runtime/src/adapters/runtime.rs
+only_in "a SIGHUP handler: reload has one trigger" 'SignalKind::hangup|SIGHUP' apps/tributary/src/commands.rs
+only_in "a random jitter source: retry delays come from the one retry policy" 'fastrand::|thread_rng\(|rand::random' crates/runtime/src/queue.rs
+only_in "a uuid: ids are ULIDs" 'uuid::|Uuid::' 
+only_in "RequestContext::internal(): tenant isolation is mandatory" 'RequestContext::internal\(' 
 
 [ "$fail" -eq 0 ] && echo "hygiene: OK"
 exit "$fail"

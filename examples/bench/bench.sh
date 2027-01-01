@@ -5,6 +5,7 @@
 # measurement, not a pass/fail test). Usage: [SHARDS=n] examples/bench/bench.sh [events] [concurrency] [batch]
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"; ROOT="$(cd "$HERE/../.." && pwd)"
+. "$HERE/../lib.sh"
 EVENTS="${1:-1000000}"; CONC="${2:-8}"; BATCH="${3:-256}"
 cargo build --release --quiet -p tributary --manifest-path "$ROOT/Cargo.toml" 2>/dev/null
 BIN="$ROOT/target/release/tributary"; WORK="$(mktemp -d)"
@@ -29,7 +30,15 @@ while read -r l <&3; do case "$l" in *otlp_grpc=*) OTLP="${l##*otlp_grpc=}";; *m
 cpu() { ps -o time= -p "$PID" | awk -F: '{s=0; for(i=1;i<=NF;i++) s=s*60+$i; print s}'; }
 echo "idle rss: $(( $(ps -o rss= -p "$PID") / 1024 )) MB"
 C0=$(cpu)
-SENT="$("$BIN" send-test --endpoint "http://$OTLP" --count "$EVENTS" --batch "$BATCH" --concurrency "$CONC")"
+# Load in the background so `top` can sample the node while it works.
+"$BIN" send-test --endpoint "http://$OTLP" --count "$EVENTS" --batch "$BATCH" --concurrency "$CONC" > "$WORK/send.out" &
+SENDER=$!
+received_some() { curl -fsS "http://$METRICS/metrics" | awk '/^tributary_events_received_total\{stage="source:in"\}/ { if ($NF > 0) found = 1 } END { exit !found }'; }
+wait_for "the load to start arriving" received_some
+echo "tributary top --endpoint $METRICS --interval 1"
+top_under_load "$SENDER" "$METRICS" "$WORK/top.out" 1
+wait "$SENDER"
+SENT="$(cat "$WORK/send.out")"
 echo "$SENT"
 SECS="$(echo "$SENT" | sed -n 's/.* in \([0-9.]*\)s .*/\1/p')"
 BYTES_IN="$(curl -fsS "http://$METRICS/metrics" | awk '/^tributary_bytes_received_total/ && /source:in/ {print int($NF)}')"

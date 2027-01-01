@@ -2,7 +2,7 @@ SHELL := /bin/bash
 CARGO ?= cargo
 BUF ?= buf
 
-.PHONY: proto-deps test-k8s clean proto-descriptor build test test-examples hygiene hygiene-selftest check-observability lint-proto proto-openapi
+.PHONY: proto-deps test-k8s clean proto-descriptor build test test-examples hygiene hygiene-selftest check-observability lint-proto proto-openapi mutants
 
 # Removes every build output: the workspace target, the spikes' targets, and any stray target
 # directory under examples/ or internal/. Sources and generated protos are kept.
@@ -24,13 +24,23 @@ test: hygiene-selftest hygiene check-observability
 	$(CARGO) test --workspace --doc
 
 test-examples:
-	@for t in examples/*/test.sh; do bash $$t || exit 1; done
+	@QUIET=1 examples/test_all.sh
+
+# Mutation testing of the pure rules (rollout decisions, usage windows, retry); not part of the
+# default gates because it rebuilds and reruns the kernel tests once per mutant. A surviving
+# mutant is a guard no test pins: add the test, do not exclude the mutant. Needs cargo-mutants.
+MUTANT_FILES := rollout.rs usage.rs retry.rs
+mutants:
+	$(CARGO) mutants -p tributary-kernel --output target/mutants $(foreach f,$(MUTANT_FILES),--file crates/kernel/src/$(f))
 
 hygiene-selftest:
 	scripts/tests/hygiene-selftest.sh
+	scripts/tests/complexity-selftest.sh
+	scripts/tests/examples-selftest.sh
 
 hygiene:
 	scripts/hygiene-check.sh .
+	scripts/complexity-check.sh .
 
 check-observability:
 	scripts/check-observability.sh .

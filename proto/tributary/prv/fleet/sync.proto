@@ -8,6 +8,7 @@ import "buf/validate/validate.proto";
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 import "protoc-gen-openapiv2/options/annotations.proto";
+import "tributary/prv/fleet/usage.proto";
 import "tributary/v1/config/config.proto";
 
 option (grpc.gateway.protoc_gen_openapiv2.options.openapiv2_swagger) = {
@@ -362,6 +363,8 @@ message FleetRequest {
     TaskResult task_result = 4;
     // enroll redeems an enrollment token (the only request that carries no secret).
     Enroll enroll = 5;
+    // usage delivers closed usage windows (at most 1000 per report, one report in flight).
+    UsageReport usage = 6;
   }
   // node_id is the sender; it must equal the node id inside the body.
   string node_id = 10 [(buf.validate.field).string.max_len = 256];
@@ -403,6 +406,8 @@ message FleetResponse {
     FleetError error = 5;
     // enrolled answers an Enroll.
     Enrolled enrolled = 6;
+    // usage answers a UsageReport once its windows are durable.
+    UsageAck usage = 7;
   }
 }
 
@@ -449,4 +454,7 @@ enum FleetErrorCode {
   // FLEET_ERROR_CODE_THROTTLED means the control plane is busy and shed this request without
   // deciding it (nothing changed); retry after `retry_after` with jitter.
   FLEET_ERROR_CODE_THROTTLED = 5;
+  // FLEET_ERROR_CODE_TOO_LARGE means the request is bigger than the control plane reads; it was
+  // refused without being decoded.
+  FLEET_ERROR_CODE_TOO_LARGE = 6;
 }

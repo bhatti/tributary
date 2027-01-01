@@ -43,6 +43,24 @@ Every refusal of a token (unknown, expired, used, revoked, wrong secret, node id
 - Every mutation writes an audit entry (verified caller, method, resource) before it acts; no entry, no change. A refused call never reaches the API and is counted by the node's `plexspaces_grpc_auth_*` metrics. Audit entries are create-only and cannot be rewritten.
 - Proof: `examples/admin-api/test.sh` (no token, wrong role and right role over gRPC and REST, audit names the caller) and `crates/controlplane/tests/node_auth.rs`.
 
+## Checklist: where each rule is enforced and proved
+
+| Rule | Enforced by | Proof |
+|---|---|---|
+| Operator tokens are ES256 JWTs with an expiry; an expired, foreign-key or tampered token is refused | the node's authentication layer (PlexSpaces), which verifies the signature with the cluster key and `exp` before the API runs. User tokens are not checked for audience (the node does not); node-to-node tokens carry and check issuer and audience | `api_contract.rs::an_expired_token_and_a_token_of_another_key_are_refused`, `node_auth.rs` |
+| Deny by default | every RPC declares its roles in the proto; a node refuses to start when a mounted method has none; a method with no token is 401/`UNAUTHENTICATED` | `crates/proto/tests/conventions.rs`, `node_auth.rs`, `examples/admin-api` |
+| A viewer never changes anything | the proto declaration, checked for every state-changing method | `conventions.rs::every_rpc_declares_who_may_call_it_and_a_viewer_never_changes_anything` |
+| Per-node identity, never self-asserted | the leader takes a node's tenant, labels and group from its enrollment record; hello, heartbeat, usage and task messages carry no such fields, a mismatched node id or tenant is refused, and unknown fields are ignored | `crates/runtime/src/adapters/fleet.rs` `control_tests` |
+| Node id cannot address another key | node ids match `[A-Za-z0-9][A-Za-z0-9._-]{0,255}`; enrollment refuses others and spends no token | `identity.rs` unit tests |
+| Secrets are stored hashed and compared as digests | tokens and node secrets are SHA-256 hashed from a random 256-bit secret; the compare is between digests, so the bytes compared are not chosen by the caller (no timing signal on the secret itself) | `identity.rs` unit tests |
+| Revocation | `RevokeNode` is a new version of the node record; `authenticate` reads the newest version, so the node is refused from then on; API tokens are revoked with `api-token-revoke` | `identity.rs::a_wrong_secret_or_a_revoked_node_is_refused`, `admin.rs` revoke test, `examples/api-tokens` |
+| mTLS between nodes | the node's `runtime.security.mtls` (platform file); the Kubernetes manifests require the PKI Secret | `docs/deployment.md`, `examples/thin-agent` |
+| Audit before action | `Admin::mutate` writes the audit entry (caller, method, resource, request id) and only then runs the action; no entry, no change | `admin.rs` unit tests, `api_contract.rs::one_request_id_names_the_response_the_audit_entry_and_the_log_line` |
+| No secret in a reply, a log or a metric | errors are fixed text plus a field or resource name; store errors are logged with their cause and answered `INTERNAL`; the REST layer never echoes a body; fleet refusals carry fixed text | `secrets.rs` (key material, an API token and an enrollment token sent into every text position, over gRPC and REST, with a store failure and an oversize body) |
+| A failed read is never an empty value | the store returns an error, callers use `?`, and a create-only log refuses a write over an existing version | `faults.rs` (EIO on one read: nothing written, stored bytes unchanged) |
+| Bounded input | 4 MiB per Admin message, 1 MiB per agent message, rules on every field, a token-bucket quota per tenant, strict JSON on REST writes | `api_contract.rs`, `fleet.rs` `control_tests`, `conventions.rs` |
+| Tenant isolation | a store serves one tenant; another tenant's name is "not found" before the store is read | `scale.rs::a_filtered_list_reads_a_bounded_slice_of_its_own_collection_only` |
+
 ## Node to node and thin workers
 
 - Between nodes, traffic uses PlexSpaces node tokens (ES256 JWT) over mTLS, configured in the per-host platform file (`--release-config`, `runtime.security`). The Kubernetes manifests require the Secrets `tributary-node-jwt` and `tributary-node-pki`. Without `--release-config` a node runs embedded: no authentication, loopback only; use it for single-process runs and tests.

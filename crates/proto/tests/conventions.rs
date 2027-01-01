@@ -256,3 +256,121 @@ fn every_field_that_can_be_wrong_has_a_validation_rule() {
     );
     assert!(missing.is_empty(), "fields without a buf.validate rule (add one, mark OUTPUT_ONLY, or justify in NO_RULE_NEEDED):\n{missing:#?}");
 }
+
+fn public_methods(pool: &DescriptorPool) -> Vec<prost_reflect::MethodDescriptor> {
+    pool.services()
+        .filter(|s| s.full_name().starts_with("tributary.") && s.full_name().contains(".v1."))
+        .flat_map(|s| s.methods().collect::<Vec<_>>())
+        .collect()
+}
+
+fn rule_of(
+    f: &FieldDescriptor,
+    rule: &ExtensionDescriptor,
+) -> Option<prost_reflect::DynamicMessage> {
+    f.options().get_extension(rule).as_message().cloned()
+}
+
+#[test]
+fn every_list_pages_filters_and_orders_the_same_way() {
+    let pool = pool();
+    let rule = ext(&pool, "buf.validate.field");
+    let mut problems = vec![];
+    let mut lists = 0;
+    for m in public_methods(&pool)
+        .into_iter()
+        .filter(|m| m.name().starts_with("List"))
+    {
+        lists += 1;
+        let (req, res) = (m.input(), m.output());
+        for field in ["page_size", "page_token", "filter", "order_by"] {
+            if req.get_field_by_name(field).is_none() {
+                problems.push(format!("{}: request has no {field}", m.full_name()));
+            }
+        }
+        if res.get_field_by_name("next_page_token").is_none() {
+            problems.push(format!(
+                "{}: response has no next_page_token",
+                m.full_name()
+            ));
+        }
+        // The server cap is a validation rule on page_size: a bound the client cannot exceed.
+        let capped = req
+            .get_field_by_name("page_size")
+            .and_then(|f| rule_of(&f, &rule))
+            .and_then(|r| r.get_field_by_name("int32").map(|v| v.into_owned()))
+            .and_then(|v| v.as_message().cloned())
+            .is_some_and(|i| i.has_field_by_name("lte") || i.has_field_by_name("lt"));
+        if !capped {
+            problems.push(format!("{}: page_size has no upper bound", m.full_name()));
+        }
+    }
+    assert!(
+        lists >= 10,
+        "only {lists} lists found; the test would pass vacuously"
+    );
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn every_mutation_carries_a_request_id_and_every_update_an_etag_and_mask() {
+    let pool = pool();
+    let http = ext(&pool, "google.api.http");
+    let mut problems = vec![];
+    let mut mutations = 0;
+    for m in public_methods(&pool) {
+        let reads = m
+            .options()
+            .get_extension(&http)
+            .as_message()
+            .is_some_and(|h| h.has_field_by_name("get"));
+        // A dry run composes and stores nothing.
+        if reads || m.name() == "PreviewNodeConfig" {
+            continue;
+        }
+        mutations += 1;
+        if m.input().get_field_by_name("request_id").is_none() {
+            problems.push(format!("{}: no request_id", m.full_name()));
+        }
+        if m.name().starts_with("Update") {
+            if m.input().get_field_by_name("update_mask").is_none() {
+                problems.push(format!("{}: no update_mask", m.full_name()));
+            }
+            let etag = m
+                .input()
+                .fields()
+                .filter_map(|f| f.kind().as_message().cloned())
+                .any(|msg| msg.get_field_by_name("etag").is_some());
+            if !etag && m.input().get_field_by_name("etag").is_none() {
+                problems.push(format!("{}: nothing carries an etag", m.full_name()));
+            }
+        }
+    }
+    assert!(mutations >= 10, "only {mutations} mutations found");
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[test]
+fn no_repeated_field_of_a_public_response_is_unbounded() {
+    let pool = pool();
+    let rule = ext(&pool, "buf.validate.field");
+    let mut problems = vec![];
+    let mut checked = 0;
+    for m in public_methods(&pool) {
+        for f in m.output().fields().filter(FieldDescriptor::is_list) {
+            checked += 1;
+            let bounded = rule_of(&f, &rule)
+                .and_then(|r| r.get_field_by_name("repeated").map(|v| v.into_owned()))
+                .and_then(|v| v.as_message().cloned())
+                .is_some_and(|r| r.has_field_by_name("max_items"));
+            if !bounded {
+                problems.push(f.full_name().to_owned());
+            }
+        }
+    }
+    assert!(checked >= 8, "only {checked} repeated fields found");
+    assert!(
+        problems.is_empty(),
+        "repeated response fields without max_items:\n{problems:#?}"
+    );
+}

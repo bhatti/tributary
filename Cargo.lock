@@ -4128,8 +4128,8 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "plexspaces-actor"
-version = "0.3.3"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+version = "0.3.6"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4164,8 +4164,8 @@ dependencies = [
 
 [[package]]
 name = "plexspaces-application"
-version = "0.3.3"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+version = "0.3.6"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4191,7 +4191,7 @@ dependencies = [
 [[package]]
 name = "plexspaces-blob"
 version = "0.1.0"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "async-trait",
  "aws-config",
@@ -4223,8 +4223,8 @@ dependencies = [
 
 [[package]]
 name = "plexspaces-channel"
-version = "0.3.3"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+version = "0.3.6"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -4249,8 +4249,8 @@ dependencies = [
 
 [[package]]
 name = "plexspaces-common"
-version = "0.3.3"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+version = "0.3.6"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4275,8 +4275,8 @@ dependencies = [
 
 [[package]]
 name = "plexspaces-db"
-version = "0.3.3"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+version = "0.3.6"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "plexspaces-common",
  "sqlx",
@@ -4286,8 +4286,8 @@ dependencies = [
 
 [[package]]
 name = "plexspaces-elastic-pool"
-version = "0.3.3"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+version = "0.3.6"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "async-trait",
  "metrics",
@@ -4306,8 +4306,8 @@ dependencies = [
 
 [[package]]
 name = "plexspaces-facet"
-version = "0.3.3"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+version = "0.3.6"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "async-trait",
  "futures",
@@ -4326,7 +4326,7 @@ dependencies = [
 [[package]]
 name = "plexspaces-grpc-middleware"
 version = "0.1.0"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4358,8 +4358,8 @@ dependencies = [
 
 [[package]]
 name = "plexspaces-http-client"
-version = "0.3.3"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+version = "0.3.6"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "async-trait",
  "metrics",
@@ -4377,7 +4377,7 @@ dependencies = [
 [[package]]
 name = "plexspaces-journaling"
 version = "0.1.0"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "async-trait",
  "jsonschema 0.17.1",
@@ -4401,7 +4401,7 @@ dependencies = [
 [[package]]
 name = "plexspaces-keyvalue"
 version = "0.1.0"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4421,8 +4421,8 @@ dependencies = [
 
 [[package]]
 name = "plexspaces-node"
-version = "0.3.3"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+version = "0.3.6"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4490,8 +4490,8 @@ dependencies = [
 
 [[package]]
 name = "plexspaces-proto"
-version = "0.3.3"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+version = "0.3.6"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4507,7 +4507,7 @@ dependencies = [
 [[package]]
 name = "plexspaces-scheduler"
 version = "0.1.0"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4533,7 +4533,7 @@ dependencies = [
 [[package]]
 name = "plexspaces-sdk"
 version = "0.1.0"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -4566,7 +4566,7 @@ dependencies = [
 [[package]]
 name = "plexspaces-sdk-macros"
 version = "0.1.0"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4575,8 +4575,8 @@ dependencies = [
 
 [[package]]
 name = "plexspaces-service-traits"
-version = "0.3.3"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+version = "0.3.6"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "async-trait",
  "bytes",
@@ -4594,8 +4594,8 @@ dependencies = [
 
 [[package]]
 name = "plexspaces-services"
-version = "0.3.3"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+version = "0.3.6"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -4650,8 +4650,8 @@ dependencies = [
 
 [[package]]
 name = "plexspaces-tuplespace"
-version = "0.3.3"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+version = "0.3.6"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4672,7 +4672,7 @@ dependencies = [
 [[package]]
 name = "plexspaces-workflow"
 version = "0.1.0"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "async-trait",
  "chrono",
@@ -4697,8 +4697,8 @@ dependencies = [
 
 [[package]]
 name = "plexspaces-ws-session"
-version = "0.3.3"
-source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.3#8fb9604a2c1793ebef75badfeecf1040eccf32f1"
+version = "0.3.6"
+source = "git+https://github.com/bhatti/PlexSpaces?tag=v0.3.6#2bcf14bb838309e376df342f51a61e5456e15d80"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -7182,6 +7182,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "bytes",
+ "futures",
  "getrandom 0.3.4",
  "http-body-util",
  "metrics",
@@ -7204,6 +7205,7 @@ dependencies = [
  "tonic",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "tributary-config",
  "tributary-kernel",
  "tributary-proto",
@@ -7215,6 +7217,7 @@ dependencies = [
 name = "tributary-kernel"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "proptest",
  "prost",
  "prost-types",
@@ -7263,6 +7266,7 @@ dependencies = [
  "bytes",
  "fastrand",
  "flate2",
+ "futures",
  "glob",
  "metrics",
  "metrics-exporter-prometheus",

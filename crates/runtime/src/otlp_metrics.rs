@@ -51,9 +51,13 @@ pub enum OtlpExportError {
     Exporter(String),
 }
 
-/// Histogram boundaries for `*_duration_seconds` series; mirrors the Prometheus buckets.
-pub(crate) const DURATION_BUCKETS: [f64; 12] = [
-    0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+/// Name suffixes of the histograms that use [`DURATION_BUCKETS`]: how long something took
+/// (`_duration_seconds`) and how late something was (`_delay_seconds`).
+pub(crate) const DURATION_SUFFIXES: [&str; 2] = ["_duration_seconds", "_delay_seconds"];
+
+/// Histogram boundaries for the series named by [`DURATION_SUFFIXES`]; mirrors the Prometheus buckets.
+pub(crate) const DURATION_BUCKETS: [f64; 14] = [
+    0.0001, 0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
 ];
 
 /// The process-wide recorder: Prometheus plus, optionally, OTLP.
@@ -257,7 +261,7 @@ impl Recorder for Fanout {
             let name = key.name().to_owned();
             let make = || {
                 let b = o.meter.f64_histogram(name.clone());
-                if name.ends_with("_duration_seconds") {
+                if DURATION_SUFFIXES.iter().any(|s| name.ends_with(s)) {
                     b.with_boundaries(DURATION_BUCKETS.to_vec())
                 } else {
                     b

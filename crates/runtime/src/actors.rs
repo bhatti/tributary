@@ -5,7 +5,7 @@
 
 use crate::flight::Flights;
 use crate::queue::SinkQueue;
-use crate::telemetry::{events_dropped, events_in, events_out, pipeline_batch};
+use crate::telemetry::{events_dropped, events_in, events_out, pipeline_batch, stage_processed};
 use async_trait::async_trait;
 use plexspaces_actor::{
     Actor, ActorContext, ActorError, ActorRefError, BehaviorError, BehaviorType, ExitReason,
@@ -150,6 +150,7 @@ impl Actor for PipelineActor {
         pipeline_batch(&self.stage, self.shard);
         let mut out = Vec::with_capacity(batch.events.len());
         let mut dropped = 0u64;
+        let started = std::time::Instant::now();
         for event in batch.events {
             match self.pipeline.run(event) {
                 TransformResult::Pass(e) => out.push(e),
@@ -160,6 +161,7 @@ impl Actor for PipelineActor {
                 }
             }
         }
+        stage_processed(&self.stage, started.elapsed().as_secs_f64());
         // In flight now: n minus drops that already left. A split makes `out` longer than that.
         self.flight.leave(&batch.source, dropped);
         let produced = out.len() as u64;

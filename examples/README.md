@@ -3,8 +3,9 @@
 Each folder is a small, runnable scenario with its own README and a `test.sh` that starts real processes, checks the result and exits non-zero if anything is wrong. They are also the best usage reference: configs are written out in the script.
 
 ```bash
-bash examples/redact/test.sh      # run one
-make test-examples                # run all
+bash examples/redact/test.sh      # run one, narrated: steps, requests, responses, metrics, log paths
+examples/test_all.sh              # run all (--list, --resume; QUIET=1 for one line each)
+make test-examples                # the same, quiet
 ```
 
 You need `cargo`, `bash`, `curl` and `python3`. Two examples need more: `thin-agent` needs `openssl`, `object-store` uses DuckDB if you set `DUCKDB=/path/to/duckdb` (it skips without it). Full table with what each proves: [docs/examples.md](../docs/examples.md). Step-by-step walk through: [docs/getting-started.md](../docs/getting-started.md).
@@ -19,7 +20,7 @@ You need `cargo`, `bash`, `curl` and `python3`. Two examples need more: `thin-ag
 | Send to other systems | `fan-out`, `http-sink`, `syslog-sink`, `object-store` | Several sinks at once; Splunk, Elasticsearch, Loki, remote write; Parquet in a data lake |
 | Survive crashes and outages | `durable-queue`, `dlq`, `actor-link`, `reload` | `kill -9` loses nothing; dead letters replayed; config reloaded live |
 | Replay old data | `object-store-replay` | An archive read back into a pipeline |
-| Count what flows | `usage-accounting` | Events and bytes per source and sink |
+| Count what flows | `usage-accounting` | Per-window events and bytes that survive a leader outage; `usage report` |
 | Manage many nodes | `fleet-preview`, `fleet-sync`, `canary-rollout`, `software-update`, `jobs` | Config by group, canary rollout, signed update with rollback, jobs |
 | Secure the control plane | `admin-api`, `api-tokens`, `thin-agent` | Roles allowed and denied, tokens minted and revoked, agents behind a firewall |
 | Measure cost | `bench` | Events/s, MiB/s, CPU and memory: `bench.sh`, `bench-steady.sh`, `bench-tail.sh` |

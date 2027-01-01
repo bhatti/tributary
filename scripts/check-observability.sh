@@ -27,7 +27,7 @@ done
 
 python3 -I -c 'import json,sys; json.load(open("deploy/observability/dashboard.json"))' || bad "dashboard.json is not valid JSON"
 
-used="$(grep -ohE "tributary_[a-z_]+" deploy/observability/alerts.yaml deploy/observability/usage-rules.yaml deploy/observability/dashboard.json | sed -E 's/_(bucket|count|sum)$//' | sort -u)"
+used="$(grep -ohE "tributary_[a-z_]+" deploy/observability/alerts.yaml deploy/observability/dashboard.json | sed -E 's/_(bucket|count|sum)$//' | sort -u)"
 for m in $used; do
   grep -rqE "\"$m\"" "${SRC[@]}" --include='*.rs' || bad "shipped rules use '$m', which no code emits"
 done

@@ -177,7 +177,21 @@
           },
           {
             "name": "pageToken",
-            "description": "page_token continues a previous listing.",
+            "description": "page_token continues a previous listing; it is only valid with the same request.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "filter keeps matching jobs: terms `field = \"value\"` joined by AND, with field one of `state`\n(RUNNING, COMPLETED, EXPIRED, CANCELLED) and `kind` (restart, drain, collect_diagnostics,\npreview_fleet, prune_jobs).",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "order_by is empty or `name`: oldest first, since job ids are ULIDs (see ListNodesRequest).",
             "in": "query",
             "required": false,
             "type": "string"
@@ -277,7 +291,21 @@
           },
           {
             "name": "pageToken",
-            "description": "page_token continues a previous listing.",
+            "description": "page_token continues a previous listing; it is only valid with the same request.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "filter keeps matching results: terms `field = \"value\"` joined by AND, with field `succeeded`\n(\"true\" or \"false\").",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "order_by is empty or `name`: ascending by node id (see ListNodesRequest).",
             "in": "query",
             "required": false,
             "type": "string"
@@ -301,6 +329,12 @@
     },
     "CancelJobBody": {
       "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "description": "request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID."
+        }
+      },
       "description": "CancelJobRequest is the request for CancelJob."
     },
     "CollectDiagnosticsSpec": {
@@ -566,6 +600,12 @@
     },
     "RetryJobBody": {
       "type": "object",
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "description": "request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID."
+        }
+      },
       "description": "RetryJobRequest asks for a second go at the nodes (or the control-plane run) that failed."
     },
     "Status": {

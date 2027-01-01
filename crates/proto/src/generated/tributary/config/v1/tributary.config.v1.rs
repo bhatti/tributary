@@ -30,6 +30,18 @@ pub struct NodeConfig {
     /// control tunes the control plane this node runs (leader replica); ignored elsewhere.
     #[prost(message, optional, tag="9")]
     pub control: ::core::option::Option<ControlSettings>,
+    /// usage tunes the usage accounting of a fleet agent; ignored elsewhere.
+    #[prost(message, optional, tag="10")]
+    pub usage: ::core::option::Option<UsageSettings>,
+}
+/// UsageSettings tunes how a fleet agent meters what it receives and sends. Read when the process
+/// starts.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UsageSettings {
+    /// window_seconds is the length of one usage window (default 60). It must divide a minute, so
+    /// every window starts at an aligned time and sits inside one hour.
+    #[prost(uint32, tag="1")]
+    pub window_seconds: u32,
 }
 /// ControlSettings tunes how a control-plane replica paces the nodes that heartbeat to it.
 /// Heartbeats are the fleet's steady load: the interval is the main lever, and the replica
@@ -49,6 +61,23 @@ pub struct ControlSettings {
     /// with a retry hint (default 1.5). Below it, load only stretches the interval.
     #[prost(double, tag="3")]
     pub shed_utilization: f64,
+    /// admin_requests_per_second is the steady request rate the Admin API serves for the tenant
+    /// (default 50). Calls beyond it with the burst used up are refused THROTTLED with a retry hint.
+    #[prost(uint32, tag="4")]
+    pub admin_requests_per_second: u32,
+    /// admin_burst is how many Admin API requests may arrive at once before the rate applies
+    /// (default 100).
+    #[prost(uint32, tag="5")]
+    pub admin_burst: u32,
+    /// usage_reports_per_minute is the steady rate of usage reports the control plane accepts from
+    /// one node (default 4). A node over it with its burst used up is refused THROTTLED with a retry
+    /// hint and keeps its windows spooled.
+    #[prost(uint32, tag="6")]
+    pub usage_reports_per_minute: u32,
+    /// usage_burst is how many usage reports one node may send at once before the rate applies
+    /// (default 20).
+    #[prost(uint32, tag="7")]
+    pub usage_burst: u32,
 }
 /// ConfigComponents is the part of a node config a config fragment contributes: components only. The node
 /// config a node runs is the composition of the components of every config fragment that applies to it, plus

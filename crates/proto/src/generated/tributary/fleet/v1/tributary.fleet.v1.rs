@@ -25,9 +25,17 @@ pub struct ListNodesRequest {
     /// page_size is the maximum number of items (default 100, max 1000).
     #[prost(int32, tag="2")]
     pub page_size: i32,
-    /// page_token continues a previous listing.
+    /// page_token continues a previous listing; it is only valid with the same request.
     #[prost(string, tag="3")]
     pub page_token: ::prost::alloc::string::String,
+    /// filter keeps matching items: terms `field = "value"` joined by AND, with field one of
+    /// `revoked` ("true" or "false") and `labels.<key>`.
+    #[prost(string, tag="4")]
+    pub filter: ::prost::alloc::string::String,
+    /// order_by is empty or `name`: ascending by resource name, the order object stores list in (a
+    /// descending order would read the whole listing, which a page never does).
+    #[prost(string, tag="5")]
+    pub order_by: ::prost::alloc::string::String,
 }
 /// ListNodesResponse is the response for ListNodes.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -39,12 +47,22 @@ pub struct ListNodesResponse {
     #[prost(string, tag="2")]
     pub next_page_token: ::prost::alloc::string::String,
 }
+/// GetNodeRequest is the request for GetNode.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetNodeRequest {
+    /// name is the node resource name.
+    #[prost(string, tag="1")]
+    pub name: ::prost::alloc::string::String,
+}
 /// RevokeNodeRequest is the request for RevokeNode.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RevokeNodeRequest {
     /// name is the node resource name.
     #[prost(string, tag="1")]
     pub name: ::prost::alloc::string::String,
+    /// request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID.
+    #[prost(string, tag="2")]
+    pub request_id: ::prost::alloc::string::String,
 }
 /// IssuedEnrollmentToken is returned once, when the token is created; only its hash is kept.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -75,6 +93,10 @@ pub struct CreateEnrollmentTokenRequest {
     /// manifest); 0 means one. Each node still receives its own secret.
     #[prost(uint32, tag="4")]
     pub max_uses: u32,
+    /// request_id is the id of the token, so a retry of a call whose response was lost is refused as
+    /// already existing (the secret is shown once and never stored, so it cannot be shown again). A ULID.
+    #[prost(string, tag="5")]
+    pub request_id: ::prost::alloc::string::String,
 }
 /// SoftwareRelease is a registered, signed software version. It is immutable.
 /// Resource name: tenants/{tenant}/softwareReleases/{version}.
@@ -109,6 +131,9 @@ pub struct CreateSoftwareReleaseRequest {
     /// software_release is the release to register.
     #[prost(message, optional, tag="3")]
     pub software_release: ::core::option::Option<SoftwareRelease>,
+    /// request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID.
+    #[prost(string, tag="4")]
+    pub request_id: ::prost::alloc::string::String,
 }
 /// GetSoftwareReleaseRequest is the request for GetSoftwareRelease.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -126,9 +151,15 @@ pub struct ListSoftwareReleasesRequest {
     /// page_size is the maximum number of items (default 100, max 1000).
     #[prost(int32, tag="2")]
     pub page_size: i32,
-    /// page_token continues a previous listing.
+    /// page_token continues a previous listing; it is only valid with the same request.
     #[prost(string, tag="3")]
     pub page_token: ::prost::alloc::string::String,
+    /// filter keeps matching items: terms `field = "value"` joined by AND, with field `sha256`.
+    #[prost(string, tag="4")]
+    pub filter: ::prost::alloc::string::String,
+    /// order_by is empty or `name`: ascending by resource name (see ListNodesRequest).
+    #[prost(string, tag="5")]
+    pub order_by: ::prost::alloc::string::String,
 }
 /// ListSoftwareReleasesResponse is the response for ListSoftwareReleases.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -159,6 +190,10 @@ pub struct AuditEntry {
     /// resource is the resource name the call acted on.
     #[prost(string, tag="5")]
     pub resource: ::prost::alloc::string::String,
+    /// request_id is the request id of the call (the `x-request-id` the client sent or the server
+    /// made), the same one the logs and the response carry.
+    #[prost(string, tag="8")]
+    pub request_id: ::prost::alloc::string::String,
 }
 /// ListAuditEntriesRequest is the request for ListAuditEntries.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -169,9 +204,16 @@ pub struct ListAuditEntriesRequest {
     /// page_size is the maximum number of items (default 100, max 1000).
     #[prost(int32, tag="2")]
     pub page_size: i32,
-    /// page_token continues a previous listing.
+    /// page_token continues a previous listing; it is only valid with the same request.
     #[prost(string, tag="3")]
     pub page_token: ::prost::alloc::string::String,
+    /// filter keeps matching entries: terms `field = "value"` joined by AND, with field one of
+    /// `caller` and `method` (the full gRPC method name).
+    #[prost(string, tag="4")]
+    pub filter: ::prost::alloc::string::String,
+    /// order_by is empty or `name`: oldest first, since entry ids are ULIDs (see ListNodesRequest).
+    #[prost(string, tag="5")]
+    pub order_by: ::prost::alloc::string::String,
 }
 /// ListAuditEntriesResponse is the response for ListAuditEntries.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -269,9 +311,16 @@ pub struct ListConfigFragmentsRequest {
     /// page_size is the maximum number of items (default 100, max 1000).
     #[prost(int32, tag="2")]
     pub page_size: i32,
-    /// page_token continues a previous listing.
+    /// page_token continues a previous listing; it is only valid with the same request.
     #[prost(string, tag="3")]
     pub page_token: ::prost::alloc::string::String,
+    /// filter keeps matching config fragments: terms `field = "value"` joined by AND, with field
+    /// `display_name`.
+    #[prost(string, tag="4")]
+    pub filter: ::prost::alloc::string::String,
+    /// order_by is empty or `name`: ascending by resource name (see ListNodesRequest).
+    #[prost(string, tag="5")]
+    pub order_by: ::prost::alloc::string::String,
 }
 /// ListConfigFragmentsResponse is the response for ListConfigFragments.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -292,9 +341,15 @@ pub struct ListConfigFragmentVersionsRequest {
     /// page_size is the maximum number of items (default 100, max 1000).
     #[prost(int32, tag="2")]
     pub page_size: i32,
-    /// page_token continues a previous listing.
+    /// page_token continues a previous listing; it is only valid with the same request.
     #[prost(string, tag="3")]
     pub page_token: ::prost::alloc::string::String,
+    /// filter keeps matching versions: terms `field = "value"` joined by AND, with field `sha256`.
+    #[prost(string, tag="4")]
+    pub filter: ::prost::alloc::string::String,
+    /// order_by is empty or `name`: oldest first, since version ids are ULIDs (see ListNodesRequest).
+    #[prost(string, tag="5")]
+    pub order_by: ::prost::alloc::string::String,
 }
 /// ListConfigFragmentVersionsResponse is the response for ListConfigFragmentVersions.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -602,6 +657,9 @@ pub struct ReleaseActionRequest {
     /// reason is recorded on the release.
     #[prost(string, tag="2")]
     pub reason: ::prost::alloc::string::String,
+    /// request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID.
+    #[prost(string, tag="3")]
+    pub request_id: ::prost::alloc::string::String,
 }
 /// ListGroupsRequest is the request for ListGroups.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -612,9 +670,16 @@ pub struct ListGroupsRequest {
     /// page_size is the maximum number of items (default 100, max 1000).
     #[prost(int32, tag="2")]
     pub page_size: i32,
-    /// page_token continues a previous listing.
+    /// page_token continues a previous listing; it is only valid with the same request.
     #[prost(string, tag="3")]
     pub page_token: ::prost::alloc::string::String,
+    /// filter keeps matching groups: terms `field = "value"` joined by AND, with field
+    /// `software_version` (the desired software version).
+    #[prost(string, tag="4")]
+    pub filter: ::prost::alloc::string::String,
+    /// order_by is empty or `name`: ascending by resource name (see ListNodesRequest).
+    #[prost(string, tag="5")]
+    pub order_by: ::prost::alloc::string::String,
 }
 /// ListGroupsResponse is the response for ListGroups.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -635,9 +700,16 @@ pub struct ListReleasesRequest {
     /// page_size is the maximum number of items (default 100, max 1000).
     #[prost(int32, tag="2")]
     pub page_size: i32,
-    /// page_token continues a previous listing.
+    /// page_token continues a previous listing; it is only valid with the same request.
     #[prost(string, tag="3")]
     pub page_token: ::prost::alloc::string::String,
+    /// filter keeps matching releases: terms `field = "value"` joined by AND, with field `state`
+    /// (PENDING, CANARY, ROLLING, PAUSED, COMPLETED, ROLLED_BACK, FAILED).
+    #[prost(string, tag="4")]
+    pub filter: ::prost::alloc::string::String,
+    /// order_by is empty or `name`: oldest first, since release ids are ULIDs (see ListNodesRequest).
+    #[prost(string, tag="5")]
+    pub order_by: ::prost::alloc::string::String,
 }
 /// ListReleasesResponse is the response for ListReleases.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -939,9 +1011,17 @@ pub struct ListJobsRequest {
     /// page_size is the maximum number of items (default 100, max 1000).
     #[prost(int32, tag="2")]
     pub page_size: i32,
-    /// page_token continues a previous listing.
+    /// page_token continues a previous listing; it is only valid with the same request.
     #[prost(string, tag="3")]
     pub page_token: ::prost::alloc::string::String,
+    /// filter keeps matching jobs: terms `field = "value"` joined by AND, with field one of `state`
+    /// (RUNNING, COMPLETED, EXPIRED, CANCELLED) and `kind` (restart, drain, collect_diagnostics,
+    /// preview_fleet, prune_jobs).
+    #[prost(string, tag="4")]
+    pub filter: ::prost::alloc::string::String,
+    /// order_by is empty or `name`: oldest first, since job ids are ULIDs (see ListNodesRequest).
+    #[prost(string, tag="5")]
+    pub order_by: ::prost::alloc::string::String,
 }
 /// ListJobsResponse is the response for ListJobs.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -985,9 +1065,16 @@ pub struct ListJobResultsRequest {
     /// page_size is the maximum number of items (default 100, max 1000).
     #[prost(int32, tag="2")]
     pub page_size: i32,
-    /// page_token continues a previous listing.
+    /// page_token continues a previous listing; it is only valid with the same request.
     #[prost(string, tag="3")]
     pub page_token: ::prost::alloc::string::String,
+    /// filter keeps matching results: terms `field = "value"` joined by AND, with field `succeeded`
+    /// ("true" or "false").
+    #[prost(string, tag="4")]
+    pub filter: ::prost::alloc::string::String,
+    /// order_by is empty or `name`: ascending by node id (see ListNodesRequest).
+    #[prost(string, tag="5")]
+    pub order_by: ::prost::alloc::string::String,
 }
 /// ListJobResultsResponse is the response for ListJobResults.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1005,6 +1092,9 @@ pub struct CancelJobRequest {
     /// name is the resource name.
     #[prost(string, tag="1")]
     pub name: ::prost::alloc::string::String,
+    /// request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID.
+    #[prost(string, tag="2")]
+    pub request_id: ::prost::alloc::string::String,
 }
 /// RetryJobRequest asks for a second go at the nodes (or the control-plane run) that failed.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1012,6 +1102,9 @@ pub struct RetryJobRequest {
     /// name is the resource name.
     #[prost(string, tag="1")]
     pub name: ::prost::alloc::string::String,
+    /// request_id makes the call idempotent (AIP-155): a retry with the same id returns the first response. A ULID.
+    #[prost(string, tag="2")]
+    pub request_id: ::prost::alloc::string::String,
 }
 /// JobState is where a job is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
@@ -1050,6 +1143,230 @@ impl JobState {
             "JOB_STATE_COMPLETED" => Some(Self::JobStateCompleted),
             "JOB_STATE_EXPIRED" => Some(Self::JobStateExpired),
             "JOB_STATE_CANCELLED" => Some(Self::JobStateCancelled),
+            _ => None,
+        }
+    }
+}
+/// UsageRow is one group of windows summed. Columns the request did not group by are empty.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UsageRow {
+    /// group is the group of the nodes, when grouped by group.
+    #[prost(string, tag="1")]
+    pub group: ::prost::alloc::string::String,
+    /// node is the node id, when grouped by node.
+    #[prost(string, tag="2")]
+    pub node: ::prost::alloc::string::String,
+    /// stage is the source or sink stage, when grouped by stage.
+    #[prost(string, tag="3")]
+    pub stage: ::prost::alloc::string::String,
+    /// kind is what is counted, when grouped by kind.
+    #[prost(enumeration="UsageKind", tag="4")]
+    pub kind: i32,
+    /// reason is the drop reason, when grouped by reason.
+    #[prost(string, tag="5")]
+    pub reason: ::prost::alloc::string::String,
+    /// window_start is the start of the window, hour or day, when grouped by one of them.
+    #[prost(message, optional, tag="6")]
+    pub window_start: ::core::option::Option<::prost_types::Timestamp>,
+    /// events is the number of events.
+    #[prost(uint64, tag="7")]
+    pub events: u64,
+    /// bytes is the number of bytes (node encoding).
+    #[prost(uint64, tag="8")]
+    pub bytes: u64,
+    /// windows is how many node windows were summed.
+    #[prost(uint64, tag="9")]
+    pub windows: u64,
+    /// late_windows is how many of them reached the control plane more than 5 minutes after they
+    /// closed (a node that was disconnected). Their numbers are in the right window anyway.
+    #[prost(uint64, tag="10")]
+    pub late_windows: u64,
+}
+/// ListUsageRequest is the request for ListUsage.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListUsageRequest {
+    /// parent is the tenant.
+    #[prost(string, tag="1")]
+    pub parent: ::prost::alloc::string::String,
+    /// start_time is the start of the range (inclusive), by window start time.
+    #[prost(message, optional, tag="2")]
+    pub start_time: ::core::option::Option<::prost_types::Timestamp>,
+    /// end_time is the end of the range (exclusive); the range is at most 32 days.
+    #[prost(message, optional, tag="3")]
+    pub end_time: ::core::option::Option<::prost_types::Timestamp>,
+    /// filter keeps matching windows: terms `field = "value"` joined by AND, with field one of
+    /// group, node, stage, kind (SOURCE_RECEIVED, SINK_SENT, DROPPED, DEAD_LETTERED) and reason.
+    #[prost(string, tag="4")]
+    pub filter: ::prost::alloc::string::String,
+    /// group_by lists the columns to group by (at most 8); empty sums everything into one row.
+    #[prost(enumeration="UsageGroupBy", repeated, packed="false", tag="5")]
+    pub group_by: ::prost::alloc::vec::Vec<i32>,
+    /// order_by is `asc` (the default) or `desc`: the order of the rows by the group_by columns,
+    /// taken in the order of the enum, so a listing is the same on every call.
+    #[prost(string, tag="6")]
+    pub order_by: ::prost::alloc::string::String,
+    /// page_size is the maximum number of rows (default 100, max 1000).
+    #[prost(int32, tag="7")]
+    pub page_size: i32,
+    /// page_token continues a previous listing; it is only valid with the same request.
+    #[prost(string, tag="8")]
+    pub page_token: ::prost::alloc::string::String,
+}
+/// ListUsageResponse is the response for ListUsage.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListUsageResponse {
+    /// rows is one page.
+    #[prost(message, repeated, tag="1")]
+    pub rows: ::prost::alloc::vec::Vec<UsageRow>,
+    /// next_page_token is empty on the last page.
+    #[prost(string, tag="2")]
+    pub next_page_token: ::prost::alloc::string::String,
+}
+/// GetUsageSummaryRequest is the request for GetUsageSummary.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetUsageSummaryRequest {
+    /// parent is the tenant.
+    #[prost(string, tag="1")]
+    pub parent: ::prost::alloc::string::String,
+    /// start_time is the start of the range (inclusive), by window start time.
+    #[prost(message, optional, tag="2")]
+    pub start_time: ::core::option::Option<::prost_types::Timestamp>,
+    /// end_time is the end of the range (exclusive); the range is at most 32 days.
+    #[prost(message, optional, tag="3")]
+    pub end_time: ::core::option::Option<::prost_types::Timestamp>,
+    /// filter is as in ListUsageRequest.
+    #[prost(string, tag="4")]
+    pub filter: ::prost::alloc::string::String,
+}
+/// UsageSummary is the totals of a tenant over a range.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UsageSummary {
+    /// received_events is the events sources accepted.
+    #[prost(uint64, tag="1")]
+    pub received_events: u64,
+    /// received_bytes is the bytes sources accepted.
+    #[prost(uint64, tag="2")]
+    pub received_bytes: u64,
+    /// sent_events is the events sinks delivered.
+    #[prost(uint64, tag="3")]
+    pub sent_events: u64,
+    /// sent_bytes is the bytes sinks delivered.
+    #[prost(uint64, tag="4")]
+    pub sent_bytes: u64,
+    /// dropped_events is the events discarded.
+    #[prost(uint64, tag="5")]
+    pub dropped_events: u64,
+    /// dead_lettered_events is the events given up on.
+    #[prost(uint64, tag="6")]
+    pub dead_lettered_events: u64,
+    /// windows is how many node windows were summed.
+    #[prost(uint64, tag="7")]
+    pub windows: u64,
+    /// late_windows is how many arrived more than 5 minutes after they closed.
+    #[prost(uint64, tag="8")]
+    pub late_windows: u64,
+    /// first_window is the earliest window start in the range; empty when there is none.
+    #[prost(message, optional, tag="9")]
+    pub first_window: ::core::option::Option<::prost_types::Timestamp>,
+    /// last_window is the latest window start in the range; empty when there is none.
+    #[prost(message, optional, tag="10")]
+    pub last_window: ::core::option::Option<::prost_types::Timestamp>,
+}
+/// UsageKind is what a row counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum UsageKind {
+    /// USAGE_KIND_UNSPECIFIED means the row is not split by kind.
+    UsageKindUnspecified = 0,
+    /// USAGE_KIND_SOURCE_RECEIVED counts events and bytes sources accepted.
+    UsageKindSourceReceived = 1,
+    /// USAGE_KIND_SINK_SENT counts events and bytes sinks delivered.
+    UsageKindSinkSent = 2,
+    /// USAGE_KIND_DROPPED counts events discarded, by reason (no bytes).
+    UsageKindDropped = 3,
+    /// USAGE_KIND_DEAD_LETTERED counts events a sink gave up on.
+    UsageKindDeadLettered = 4,
+}
+impl UsageKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::UsageKindUnspecified => "USAGE_KIND_UNSPECIFIED",
+            Self::UsageKindSourceReceived => "USAGE_KIND_SOURCE_RECEIVED",
+            Self::UsageKindSinkSent => "USAGE_KIND_SINK_SENT",
+            Self::UsageKindDropped => "USAGE_KIND_DROPPED",
+            Self::UsageKindDeadLettered => "USAGE_KIND_DEAD_LETTERED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "USAGE_KIND_UNSPECIFIED" => Some(Self::UsageKindUnspecified),
+            "USAGE_KIND_SOURCE_RECEIVED" => Some(Self::UsageKindSourceReceived),
+            "USAGE_KIND_SINK_SENT" => Some(Self::UsageKindSinkSent),
+            "USAGE_KIND_DROPPED" => Some(Self::UsageKindDropped),
+            "USAGE_KIND_DEAD_LETTERED" => Some(Self::UsageKindDeadLettered),
+            _ => None,
+        }
+    }
+}
+/// UsageGroupBy is a column ListUsage may group by. Rows are ordered by these columns in the
+/// order of the enum, so a listing is the same on every call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum UsageGroupBy {
+    /// USAGE_GROUP_BY_UNSPECIFIED is not a column.
+    UsageGroupByUnspecified = 0,
+    /// USAGE_GROUP_BY_GROUP groups by the group the node belonged to when it reported.
+    UsageGroupByGroup = 1,
+    /// USAGE_GROUP_BY_NODE groups by node id.
+    UsageGroupByNode = 2,
+    /// USAGE_GROUP_BY_STAGE groups by source or sink stage.
+    UsageGroupByStage = 3,
+    /// USAGE_GROUP_BY_KIND groups by what is counted.
+    UsageGroupByKind = 4,
+    /// USAGE_GROUP_BY_REASON groups drops by reason.
+    UsageGroupByReason = 5,
+    /// USAGE_GROUP_BY_WINDOW groups by window start, at the resolution the nodes measured.
+    UsageGroupByWindow = 6,
+    /// USAGE_GROUP_BY_HOUR groups by hour (UTC) of the window start.
+    UsageGroupByHour = 7,
+    /// USAGE_GROUP_BY_DAY groups by day (UTC) of the window start.
+    UsageGroupByDay = 8,
+}
+impl UsageGroupBy {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::UsageGroupByUnspecified => "USAGE_GROUP_BY_UNSPECIFIED",
+            Self::UsageGroupByGroup => "USAGE_GROUP_BY_GROUP",
+            Self::UsageGroupByNode => "USAGE_GROUP_BY_NODE",
+            Self::UsageGroupByStage => "USAGE_GROUP_BY_STAGE",
+            Self::UsageGroupByKind => "USAGE_GROUP_BY_KIND",
+            Self::UsageGroupByReason => "USAGE_GROUP_BY_REASON",
+            Self::UsageGroupByWindow => "USAGE_GROUP_BY_WINDOW",
+            Self::UsageGroupByHour => "USAGE_GROUP_BY_HOUR",
+            Self::UsageGroupByDay => "USAGE_GROUP_BY_DAY",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "USAGE_GROUP_BY_UNSPECIFIED" => Some(Self::UsageGroupByUnspecified),
+            "USAGE_GROUP_BY_GROUP" => Some(Self::UsageGroupByGroup),
+            "USAGE_GROUP_BY_NODE" => Some(Self::UsageGroupByNode),
+            "USAGE_GROUP_BY_STAGE" => Some(Self::UsageGroupByStage),
+            "USAGE_GROUP_BY_KIND" => Some(Self::UsageGroupByKind),
+            "USAGE_GROUP_BY_REASON" => Some(Self::UsageGroupByReason),
+            "USAGE_GROUP_BY_WINDOW" => Some(Self::UsageGroupByWindow),
+            "USAGE_GROUP_BY_HOUR" => Some(Self::UsageGroupByHour),
+            "USAGE_GROUP_BY_DAY" => Some(Self::UsageGroupByDay),
             _ => None,
         }
     }

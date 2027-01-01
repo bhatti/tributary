@@ -26,6 +26,7 @@ use prost_reflect::{
     DescriptorPool, DynamicMessage, Kind, MethodDescriptor, ReflectMessage, Value,
 };
 use tonic::{Code, Request, Status};
+use tributary_proto::common::v1::ErrorReason;
 use tributary_proto::fleet::v1::audit_service_server::AuditService;
 use tributary_proto::fleet::v1::config_fragment_service_server::ConfigFragmentService;
 use tributary_proto::fleet::v1::enrollment_token_service_server::EnrollmentTokenService;
@@ -33,11 +34,12 @@ use tributary_proto::fleet::v1::group_service_server::GroupService;
 use tributary_proto::fleet::v1::job_service_server::JobService;
 use tributary_proto::fleet::v1::node_service_server::NodeService;
 use tributary_proto::fleet::v1::software_release_service_server::SoftwareReleaseService;
+use tributary_proto::fleet::v1::usage_service_server::UsageService;
 use tributary_proto::fleet::v1::{
     CancelJobRequest, CreateEnrollmentTokenRequest, CreateJobRequest, CreateSoftwareReleaseRequest,
-    GetJobRequest, GetSoftwareReleaseRequest, ListAuditEntriesRequest, ListJobResultsRequest,
-    ListJobsRequest, ListNodesRequest, ListSoftwareReleasesRequest, RetryJobRequest,
-    RevokeNodeRequest,
+    GetJobRequest, GetSoftwareReleaseRequest, GetUsageSummaryRequest, ListAuditEntriesRequest,
+    ListJobResultsRequest, ListJobsRequest, ListNodesRequest, ListSoftwareReleasesRequest,
+    ListUsageRequest, RetryJobRequest, RevokeNodeRequest,
 };
 use tributary_proto::fleet::v1::{
     CreateConfigFragmentRequest, CreateConfigFragmentVersionRequest, CreateGroupRequest,
@@ -47,8 +49,10 @@ use tributary_proto::fleet::v1::{
     UpdateGroupRequest,
 };
 
-use crate::access::Caller;
+use crate::access::{request_id_from, set_request_id, Admission, Caller, REQUEST_ID_HEADER};
 use crate::admin::Admin;
+use crate::apierr::{detail_of, stamp, ApiError};
+use crate::mount::MAX_MESSAGE_BYTES;
 
 type Reply = Pin<Box<dyn Future<Output = Result<Vec<u8>, Status>> + Send>>;
 /// Takes the authenticated caller and the encoded request, returns the encoded response.
@@ -58,8 +62,8 @@ macro_rules! handler {
     ($req:ty, $method:ident) => {
         Box::new(|admin: Admin, caller: Caller, bytes: Vec<u8>| -> Reply {
             Box::pin(async move {
-                let req = <$req>::decode(bytes.as_slice())
-                    .map_err(|e| Status::invalid_argument(e.to_string()))?;
+                let req =
+                    <$req>::decode(bytes.as_slice()).map_err(|_| ApiError::invalid("body"))?;
                 let mut request = Request::new(req);
                 request.extensions_mut().insert(caller);
                 Ok(admin.$method(request).await?.into_inner().encode_to_vec())
@@ -134,6 +138,16 @@ fn handlers() -> HashMap<String, Handler> {
         "AuditService",
         "ListAuditEntries",
         handler!(ListAuditEntriesRequest, list_audit_entries),
+    );
+    add(
+        "UsageService",
+        "ListUsage",
+        handler!(ListUsageRequest, list_usage),
+    );
+    add(
+        "UsageService",
+        "GetUsageSummary",
+        handler!(GetUsageSummaryRequest, get_usage_summary),
     );
     for (svc, method, h) in group_handlers() {
         m.insert(format!("{p}.{svc}.{method}"), h);
@@ -353,29 +367,63 @@ fn routes(pool: &DescriptorPool, handlers: &HashMap<String, Handler>) -> Vec<Rou
     out
 }
 
-fn http_status(code: Code) -> StatusCode {
-    match code {
-        Code::Ok => StatusCode::OK,
-        Code::InvalidArgument | Code::FailedPrecondition | Code::OutOfRange => {
+fn http_status(code: Code, reason: ErrorReason) -> StatusCode {
+    match (code, reason) {
+        (_, ErrorReason::ErrorReasonTooLarge) => StatusCode::PAYLOAD_TOO_LARGE,
+        (Code::Ok, _) => StatusCode::OK,
+        (Code::InvalidArgument | Code::FailedPrecondition | Code::OutOfRange, _) => {
             StatusCode::BAD_REQUEST
         }
-        Code::Unauthenticated => StatusCode::UNAUTHORIZED,
-        Code::PermissionDenied => StatusCode::FORBIDDEN,
-        Code::NotFound => StatusCode::NOT_FOUND,
-        Code::AlreadyExists | Code::Aborted => StatusCode::CONFLICT,
-        Code::ResourceExhausted => StatusCode::TOO_MANY_REQUESTS,
-        Code::Unimplemented => StatusCode::NOT_IMPLEMENTED,
-        Code::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-        Code::DeadlineExceeded => StatusCode::GATEWAY_TIMEOUT,
-        Code::Cancelled | Code::Unknown | Code::DataLoss | Code::Internal => {
+        (Code::Unauthenticated, _) => StatusCode::UNAUTHORIZED,
+        (Code::PermissionDenied, _) => StatusCode::FORBIDDEN,
+        (Code::NotFound, _) => StatusCode::NOT_FOUND,
+        (Code::AlreadyExists | Code::Aborted, _) => StatusCode::CONFLICT,
+        (Code::ResourceExhausted, _) => StatusCode::TOO_MANY_REQUESTS,
+        (Code::Unimplemented, _) => StatusCode::NOT_IMPLEMENTED,
+        (Code::Unavailable, _) => StatusCode::SERVICE_UNAVAILABLE,
+        (Code::DeadlineExceeded, _) => StatusCode::GATEWAY_TIMEOUT,
+        (Code::Cancelled | Code::Unknown | Code::DataLoss | Code::Internal, _) => {
             StatusCode::INTERNAL_SERVER_ERROR
         }
     }
 }
 
-fn error(status: Status) -> Response {
-    let body = serde_json::json!({"code": status.code() as i32, "message": status.message()});
-    (http_status(status.code()), axum::Json(body)).into_response()
+/// An error response: `{code, message, requestId, details: [{reason, resource, field,
+/// retryAfter}]}` with the HTTP status of the error and, for a throttled call, `Retry-After`. The
+/// body is the typed error only (see `apierr`); nothing of the request is repeated.
+fn error(status: Status, request_id: &str) -> Response {
+    let status = stamp(status, request_id);
+    let detail = detail_of(&status);
+    let reason = detail
+        .as_ref()
+        .and_then(|d| ErrorReason::try_from(d.reason).ok())
+        .unwrap_or(ErrorReason::ErrorReasonUnspecified);
+    let mut body = serde_json::json!({
+        "code": status.code() as i32,
+        "message": status.message(),
+        "requestId": request_id,
+    });
+    let mut retry_after = None;
+    if let Some(d) = detail {
+        let wait = d
+            .retry_after
+            .map(|w| (w.seconds.max(0) as u64, w.nanos.max(0) as u32));
+        retry_after = wait.map(|(secs, nanos)| secs + u64::from(nanos > 0));
+        body["details"] = serde_json::json!([{
+            "reason": reason.as_str_name(),
+            "resource": d.resource,
+            "field": d.field,
+            "retryAfter": wait.map(|(secs, nanos)| format!("{secs}.{:03}s", nanos / 1_000_000)),
+        }]);
+    }
+    let mut response = (http_status(status.code(), reason), axum::Json(body)).into_response();
+    if let Some(secs) = retry_after {
+        response
+            .headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, secs.into());
+    }
+    set_request_id(response.headers_mut(), request_id);
+    response
 }
 
 /// Sets a query-string value on a top-level scalar field.
@@ -385,7 +433,7 @@ fn set_scalar(msg: &mut DynamicMessage, name: &str, text: &str) -> Result<(), St
         let field = msg
             .descriptor()
             .get_field_by_name(head)
-            .ok_or_else(|| Status::invalid_argument(format!("unknown parameter '{name}'")))?;
+            .ok_or_else(|| ApiError::invalid("query"))?;
         return match msg.get_field_mut(&field) {
             Value::Message(inner) => set_scalar(inner, tail, text),
             Value::Bool(_)
@@ -399,30 +447,38 @@ fn set_scalar(msg: &mut DynamicMessage, name: &str, text: &str) -> Result<(), St
             | Value::Bytes(_)
             | Value::EnumNumber(_)
             | Value::List(_)
-            | Value::Map(_) => Err(Status::invalid_argument(format!(
-                "parameter '{name}' is not a message field"
-            ))),
+            | Value::Map(_) => Err(ApiError::invalid("query").into()),
         };
     }
     let field = msg
         .descriptor()
         .get_field_by_name(name)
         .or_else(|| msg.descriptor().get_field_by_json_name(name))
-        .ok_or_else(|| Status::invalid_argument(format!("unknown parameter '{name}'")))?;
-    let bad = || Status::invalid_argument(format!("parameter '{name}' has an invalid value"));
+        .ok_or_else(|| ApiError::invalid("query"))?;
+    let bad = || Status::from(ApiError::invalid("query"));
     let value = match field.kind() {
         Kind::String => Value::String(text.to_owned()),
         Kind::Int32 | Kind::Sint32 | Kind::Sfixed32 => Value::I32(text.parse().map_err(|_| bad())?),
         Kind::Int64 | Kind::Sint64 | Kind::Sfixed64 => Value::I64(text.parse().map_err(|_| bad())?),
+        Kind::Uint32 | Kind::Fixed32 => Value::U32(text.parse().map_err(|_| bad())?),
+        Kind::Uint64 | Kind::Fixed64 => Value::U64(text.parse().map_err(|_| bad())?),
         Kind::Bool => Value::Bool(text.parse().map_err(|_| bad())?),
-        Kind::Double
-        | Kind::Float
-        | Kind::Uint32
-        | Kind::Uint64
-        | Kind::Fixed32
-        | Kind::Fixed64
-        | Kind::Bytes
-        | Kind::Enum(_) => return Err(bad()),
+        // An enum is written by name, with or without the enum's prefix (`USAGE_GROUP_BY_HOUR` or
+        // `HOUR`), or by number.
+        Kind::Enum(e) => {
+            let prefix = e
+                .get_value(0)
+                .and_then(|zero| zero.name().strip_suffix("UNSPECIFIED").map(str::to_owned))
+                .unwrap_or_default();
+            Value::EnumNumber(
+                e.get_value_by_name(text)
+                    .or_else(|| e.get_value_by_name(&format!("{prefix}{text}")))
+                    .map(|v| v.number())
+                    .or_else(|| text.parse().ok())
+                    .ok_or_else(bad)?,
+            )
+        }
+        Kind::Double | Kind::Float | Kind::Bytes => return Err(bad()),
         Kind::Message(desc) if desc.full_name() == "google.protobuf.FieldMask" => {
             let mut mask = DynamicMessage::new(desc);
             let paths = text
@@ -433,9 +489,21 @@ fn set_scalar(msg: &mut DynamicMessage, name: &str, text: &str) -> Result<(), St
             mask.set_field_by_name("paths", Value::List(paths));
             Value::Message(mask)
         }
+        // A timestamp is RFC 3339 text, as in proto3 JSON.
+        Kind::Message(desc) if desc.full_name() == "google.protobuf.Timestamp" => {
+            let json = serde_json::Value::String(text.to_owned());
+            Value::Message(DynamicMessage::deserialize(desc, json).map_err(|_| bad())?)
+        }
         Kind::Message(_) => return Err(bad()),
     };
-    msg.set_field(&field, value);
+    // A repeated field is given by repeating the parameter.
+    if field.is_list() {
+        if let Value::List(items) = msg.get_field_mut(&field) {
+            items.push(value);
+        }
+    } else {
+        msg.set_field(&field, value);
+    }
     Ok(())
 }
 
@@ -465,16 +533,42 @@ fn query_pairs(uri: &Uri) -> Vec<(String, String)> {
 
 struct Shared {
     admin: Admin,
+    admission: Admission,
     handlers: HashMap<String, Handler>,
     routes: Vec<Route>,
 }
 
 impl Shared {
-    async fn serve(&self, route: usize, uri: Uri, caller: Caller, body: Bytes) -> Response {
+    async fn serve(
+        &self,
+        route: usize,
+        grpc: &str,
+        uri: Uri,
+        headers: &axum::http::HeaderMap,
+        user: String,
+        body: axum::body::Body,
+    ) -> Response {
         let started = std::time::Instant::now();
-        let response = match self.dispatch(route, uri, caller, body).await {
-            Ok(json) => (StatusCode::OK, axum::Json(json)).into_response(),
-            Err(status) => error(status),
+        let request_id =
+            request_id_from(headers.get(REQUEST_ID_HEADER).and_then(|v| v.to_str().ok()));
+        let caller = Caller {
+            id: user,
+            request_id: request_id.clone(),
+        };
+        let result = match self.admission.admit(grpc) {
+            Err(e) => Err(Status::from(e)),
+            Ok(()) => match axum::body::to_bytes(body, MAX_MESSAGE_BYTES).await {
+                Err(_) => Err(ApiError::TooLarge.into()),
+                Ok(bytes) => self.dispatch(route, uri, caller, bytes).await,
+            },
+        };
+        let response = match result {
+            Ok(json) => {
+                let mut ok = (StatusCode::OK, axum::Json(json)).into_response();
+                set_request_id(ok.headers_mut(), &request_id);
+                ok
+            }
+            Err(status) => error(status, &request_id),
         };
         crate::access::observe(
             "rest",
@@ -496,26 +590,30 @@ impl Shared {
         let vars = route
             .template
             .matches(uri.path())
-            .ok_or_else(|| Status::not_found("no such method"))?;
+            .ok_or_else(|| ApiError::not_found(uri.path()))?;
         let input = route.method.input();
+        // Unknown JSON fields are refused on every public write, so a typo or a field from a newer
+        // client is an error and never silently ignored (node messages ignore them instead).
+        let strict = prost_reflect::DeserializeOptions::new().deny_unknown_fields(true);
         let mut message = if route.body == "*" && !body.is_empty() {
             let mut de = serde_json::Deserializer::from_slice(&body);
-            let opts = prost_reflect::DeserializeOptions::new().deny_unknown_fields(true);
-            DynamicMessage::deserialize_with_options(input.clone(), &mut de, &opts)
-                .map_err(|e| Status::invalid_argument(e.to_string()))?
+            DynamicMessage::deserialize_with_options(input.clone(), &mut de, &strict)
+                .map_err(|_| ApiError::invalid("body"))?
         } else {
             DynamicMessage::new(input.clone())
         };
         if !route.body.is_empty() && route.body != "*" && !body.is_empty() {
-            let field = input
-                .get_field_by_name(&route.body)
-                .ok_or_else(|| Status::internal("route names an unknown body field"))?;
+            let field = input.get_field_by_name(&route.body).ok_or_else(|| {
+                tracing::error!(route = route.body, "a route names an unknown body field");
+                ApiError::Internal
+            })?;
             let Kind::Message(desc) = field.kind() else {
-                return Err(Status::internal("a body field must be a message"));
+                tracing::error!(route = route.body, "a body field is not a message");
+                return Err(ApiError::Internal.into());
             };
             let mut de = serde_json::Deserializer::from_slice(&body);
-            let sub = DynamicMessage::deserialize(desc, &mut de)
-                .map_err(|e| Status::invalid_argument(e.to_string()))?;
+            let sub = DynamicMessage::deserialize_with_options(desc, &mut de, &strict)
+                .map_err(|_| ApiError::invalid("body"))?;
             message.set_field(&field, Value::Message(sub));
         }
         for (k, v) in &vars {
@@ -526,14 +624,19 @@ impl Shared {
                 set_scalar(&mut message, &k, &v)?;
             }
         }
-        let handler = self
-            .handlers
-            .get(route.method.full_name())
-            .ok_or_else(|| Status::internal("route without handler"))?;
+        let handler = self.handlers.get(route.method.full_name()).ok_or_else(|| {
+            tracing::error!("a route has no handler");
+            ApiError::Internal
+        })?;
         let reply = handler(self.admin.clone(), caller, message.encode_to_vec()).await?;
-        let out = DynamicMessage::decode(route.method.output(), reply.as_slice())
-            .map_err(|e| Status::internal(e.to_string()))?;
-        serde_json::to_value(&out).map_err(|e| Status::internal(e.to_string()))
+        let out = DynamicMessage::decode(route.method.output(), reply.as_slice()).map_err(|e| {
+            tracing::error!(error = %e, "a reply does not decode as its method's output");
+            ApiError::Internal
+        })?;
+        serde_json::to_value(&out).map_err(|e| {
+            tracing::error!(error = %e, "a reply does not render as JSON");
+            Status::from(ApiError::Internal)
+        })
     }
 }
 
@@ -577,6 +680,7 @@ pub fn http_routes(admin: Admin) -> Vec<(String, Router)> {
     let handlers = handlers();
     let routes = routes(&pool, &handlers);
     let shared = Arc::new(Shared {
+        admission: admin.admission(),
         admin,
         handlers,
         routes,
@@ -598,13 +702,16 @@ pub fn http_routes(admin: Admin) -> Vec<(String, Router)> {
                 _ => axum::routing::MethodFilter::DELETE,
             };
             let shared = shared.clone();
+            let method = grpc.clone();
             let handler = move |axum::Extension(claims): axum::Extension<JwtClaims>,
                                 uri: Uri,
-                                body: Bytes| {
-                let shared = shared.clone();
+                                headers: axum::http::HeaderMap,
+                                body: axum::body::Body| {
+                let (shared, method) = (shared.clone(), method.clone());
                 async move {
-                    let caller = Caller { id: claims.sub };
-                    shared.serve(i, uri, caller, body).await
+                    shared
+                        .serve(i, &method, uri, &headers, claims.sub, body)
+                        .await
                 }
             };
             (
@@ -781,6 +888,76 @@ mod tests {
             StatusCode::BAD_REQUEST,
             "unknown JSON fields are refused"
         );
+    }
+
+    #[tokio::test]
+    async fn usage_is_queried_with_times_enums_and_a_repeated_group_by_in_the_query_string() {
+        use tributary_proto::fleet::prv::{UsageDimension, UsageKind, UsageReport, UsageWindow};
+        let r = rest();
+        // 2024-02-29 13:00:00 UTC.
+        let t0: i64 = 1_709_211_600;
+        let window = |i: i64, stage: &str, events: u64| UsageWindow {
+            epoch: "01ARZ3NDEKTSV4RRFFQ69G5FAV".into(),
+            window_start: Some(prost_types::Timestamp {
+                seconds: t0 + i * 60,
+                nanos: 0,
+            }),
+            window_seconds: 60,
+            dimension: Some(UsageDimension {
+                kind: UsageKind::UsageKindSourceReceived as i32,
+                stage: stage.into(),
+                reason: String::new(),
+            }),
+            events,
+            bytes: events * 10,
+        };
+        let sent = prost_types::Timestamp {
+            seconds: t0 + 300,
+            nanos: 0,
+        };
+        crate::usage::ingest(
+            &r.store,
+            "n1",
+            "edge",
+            UsageReport {
+                report_id: ulid::Ulid::new().to_string(),
+                tenant: "acme".into(),
+                node_sent_at: Some(sent),
+                windows: vec![window(0, "source:a", 4), window(1, "source:b", 6)],
+            },
+            (t0 as u64 + 300) * 1000,
+        )
+        .await
+        .unwrap();
+        let uri =
+            "/v1/tenants/acme/usage?startTime=2024-02-29T12:00:00Z&endTime=2024-02-29T15:00:00Z\
+                   &groupBy=STAGE&groupBy=HOUR&filter=kind%3DSOURCE_RECEIVED&pageSize=10";
+        let (s, body) = call(&r.app, "GET", uri, "").await;
+        assert_eq!(s, StatusCode::OK, "{body}");
+        let rows = body["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{body}");
+        assert_eq!(rows[0]["stage"], "source:a");
+        assert_eq!(rows[0]["events"], "4");
+        assert_eq!(rows[0]["windowStart"], "2024-02-29T13:00:00Z");
+        let (s, sum) = call(
+            &r.app,
+            "GET",
+            "/v1/tenants/acme/usageSummary?startTime=2024-02-29T12:00:00Z&endTime=2024-02-29T15:00:00Z",
+            "",
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "{sum}");
+        assert_eq!(sum["receivedEvents"], "10");
+        let (s, _) = call(
+            &r.app,
+            "GET",
+            "/v1/tenants/acme/usage?startTime=yesterday&endTime=today",
+            "",
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (s, _) = call(&r.app, "GET", "/v1/tenants/acme/usage?startTime=2024-02-29T12:00:00Z&endTime=2024-02-29T15:00:00Z&groupBy=COLOUR", "").await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
     }
 
     #[tokio::test]

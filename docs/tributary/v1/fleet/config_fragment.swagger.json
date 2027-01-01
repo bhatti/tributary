@@ -127,7 +127,21 @@
           },
           {
             "name": "pageToken",
-            "description": "page_token continues a previous listing.",
+            "description": "page_token continues a previous listing; it is only valid with the same request.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "filter keeps matching config fragments: terms `field = \"value\"` joined by AND, with field\n`display_name`.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "order_by is empty or `name`: ascending by resource name (see ListNodesRequest).",
             "in": "query",
             "required": false,
             "type": "string"
@@ -234,7 +248,21 @@
           },
           {
             "name": "pageToken",
-            "description": "page_token continues a previous listing.",
+            "description": "page_token continues a previous listing; it is only valid with the same request.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "filter",
+            "description": "filter keeps matching versions: terms `field = \"value\"` joined by AND, with field `sha256`.",
+            "in": "query",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "orderBy",
+            "description": "order_by is empty or `name`: oldest first, since version ids are ULIDs (see ListNodesRequest).",
             "in": "query",
             "required": false,
             "type": "string"
